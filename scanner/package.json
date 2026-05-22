@@ -1,0 +1,26 @@
+{
+  "name": "@global-wcag/scanner",
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "build": "npm run sync-plugins && tsc -p tsconfig.json",
+    "sync-plugins": "node scripts/sync-plugin-registry.mjs",
+    "dev": "npm run build && npx concurrently -k \"tsc -p tsconfig.json --watch --preserveWatchOutput\" \"node --watch dist/server.js\"",
+    "start": "node dist/server.js"
+  },
+  "dependencies": {
+    "@axe-core/playwright": "^4.10.2",
+    "@global-wcag/shared": "*",
+    "cors": "^2.8.5",
+    "express": "^4.21.2",
+    "playwright": "^1.49.1",
+    "uuid": "^11.0.3"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^4.17.21",
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.6.3"
+  }
+}

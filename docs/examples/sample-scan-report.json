@@ -1,0 +1,83 @@
+{
+  "scanId": "00000000-0000-4000-8000-000000000001",
+  "startedAt": "2026-04-24T12:00:00.000Z",
+  "completedAt": "2026-04-24T12:02:30.000Z",
+  "targetUrl": "https://example.com",
+  "defaultConformanceTarget": "AA",
+  "viewports": [
+    { "name": "desktop", "width": 1280, "height": 720 },
+    { "name": "tablet", "width": 834, "height": 1112 },
+    { "name": "mobile", "width": 390, "height": 844 },
+    { "name": "reflow-320", "width": 320, "height": 568 }
+  ],
+  "issues": [
+    {
+      "id": "issue-001",
+      "status": "fail",
+      "source": "axe",
+      "pageUrl": "https://example.com/",
+      "viewport": "desktop",
+      "wcagCriterion": "1.4.3",
+      "level": "AA",
+      "impact": "serious",
+      "selector": "main >> p.intro",
+      "elementHtmlSnippet": "<p class=\\\"intro\\\" style=\\\"color:#777\\\">Low contrast body copy</p>",
+      "reproductionSteps": [
+        "Open https://example.com/ at desktop (1280x720).",
+        "Locate: main >> p.intro"
+      ],
+      "expectedBehavior": "Text meets minimum contrast for its size against its background.",
+      "actualBehavior": "Insufficient contrast (example).",
+      "recommendedFix": "Adjust palette per design system; verify with contrast tooling and user testing.",
+      "autoFixAvailable": false,
+      "humanReviewRequired": true,
+      "axeRuleId": "color-contrast"
+    },
+    {
+      "id": "issue-002",
+      "status": "needs_review",
+      "source": "manual_template",
+      "pageUrl": "https://example.com/",
+      "wcagCriterion": "2.4.11",
+      "level": "AA",
+      "impact": "moderate",
+      "reproductionSteps": [
+        "Tab through interactive controls behind sticky header and modal layers."
+      ],
+      "expectedBehavior": "Focused component is not entirely hidden by author-created content.",
+      "actualBehavior": "Requires recorded keyboard evidence; automated overlap geometry not evaluated here.",
+      "recommendedFix": "Tune stacking, scroll-padding, modal focus trap, and sticky header offset.",
+      "autoFixAvailable": false,
+      "humanReviewRequired": true,
+      "customRuleId": "manual-2.4.11-focus-not-obscured"
+    }
+  ],
+  "criterionResults": [
+    {
+      "criterionId": "1.4.3",
+      "automationLevel": "automatic",
+      "status": "fail",
+      "issues": [],
+      "notes": "See mapped axe findings."
+    },
+    {
+      "criterionId": "2.4.11",
+      "automationLevel": "assisted",
+      "status": "needs_review",
+      "issues": [],
+      "notes": "Human judgment required per registry."
+    }
+  ],
+  "consoleErrors": [],
+  "networkSummary": [
+    {
+      "url": "https://example.com/assets/app.js",
+      "resourceType": "script",
+      "thirdParty": false
+    }
+  ],
+  "accessibilityTreePreview": "{\"role\":\"WebArea\",\"name\":\"Example Domain\"}",
+  "domSnapshotPreview": "<!doctype html><html lang=\\\"en\\\">...</html>",
+  "snapshotsTruncated": true,
+  "disclaimer": "This tool assists WCAG 2.2 evaluation. Automated and assisted checks cannot prove full conformance."
+}

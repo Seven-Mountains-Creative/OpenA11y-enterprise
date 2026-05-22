@@ -1,0 +1,25 @@
+{
+  "name": "global-wcag-auditor-monorepo",
+  "version": "0.1.0",
+  "description": "OpenA11y Crawler — open-source WCAG 2.2 web crawler (Playwright, axe-core, React dashboard)",
+  "license": "MIT",
+  "workspaces": [
+    "shared",
+    "scanner",
+    "dashboard"
+  ],
+  "scripts": {
+    "build": "npm run build -w shared && npm run build -w scanner && npm run build -w dashboard",
+    "dev": "concurrently -n api,ui -c cyan,magenta \"npm run scanner:dev\" \"npm run dashboard:dev\"",
+    "scanner:dev": "npm run dev -w scanner",
+    "dashboard:dev": "npm run dev -w dashboard",
+    "sync-plugins": "npm run sync-plugins -w scanner",
+    "setup": "npx playwright install chromium"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

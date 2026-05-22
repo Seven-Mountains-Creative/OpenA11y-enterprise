@@ -1,0 +1,48 @@
+# Dependencies & installs (~100MB+)
+node_modules/
+
+# Build output (CI runs `npm run build`)
+dist/
+build/
+*.tsbuildinfo
+
+# Vite / tooling cache
+.vite/
+.cache/
+
+# Secrets — never commit
+.env
+.env.*
+!.env.example
+
+# Logs & local runs
+*.log
+npm-debug.log*
+logs/
+reports/
+exports/
+*.scan.json
+scan-*.json
+
+# Playwright (browsers live in user cache; ignore project artifacts)
+playwright-report/
+test-results/
+blob-report/
+playwright/.cache/
+
+# Test / coverage
+coverage/
+.nyc_output/
+
+# OS & editors
+.DS_Store
+Thumbs.db
+Desktop.ini
+.idea/
+.vscode/*
+!.vscode/extensions.json
+.cursor/
+
+# Optional local screenshots / PDFs from dashboard export
+*.pdf
+screenshots/

@@ -1,0 +1,52 @@
+/**
+ * Maps common axe rule ids to primary WCAG 2.2 success criterion ids for reporting.
+ * axe tags are broader; this picks a primary SC for issue routing.
+ */
+export function mapAxeRuleToWcag(ruleId: string): string | undefined {
+  const table: Record<string, string> = {
+    "image-alt": "1.1.1",
+    "input-image-alt": "1.1.1",
+    "object-alt": "1.1.1",
+    "svg-img-alt": "1.1.1",
+    "aria-hidden-focus": "4.1.2",
+    "aria-input-field-name": "4.1.2",
+    "aria-toggle-field-name": "4.1.2",
+    "aria-command-name": "4.1.2",
+    "button-name": "4.1.2",
+    "link-name": "2.4.4",
+    "label": "3.3.2",
+    "label-title-only": "3.3.2",
+    "select-name": "4.1.2",
+    "html-has-lang": "3.1.1",
+    "html-lang-valid": "3.1.1",
+    "document-title": "2.4.2",
+    "color-contrast": "1.4.3",
+    "meta-viewport": "1.4.4",
+    "duplicate-id-aria": "4.1.2",
+    "aria-allowed-attr": "4.1.2",
+    "aria-required-attr": "4.1.2",
+    "aria-valid-attr-value": "4.1.2",
+    "aria-valid-attr": "4.1.2",
+    "aria-roles": "4.1.2",
+    "aria-required-children": "4.1.2",
+    "aria-required-parent": "4.1.2",
+    "nested-interactive": "4.1.2",
+    "scrollable-region-focusable": "2.1.1",
+    "keyboard": "2.1.1",
+    "focus-order-semantics": "2.4.3",
+    "tabindex": "2.4.3",
+    "bypass": "2.4.1",
+    "region": "1.3.1",
+    "heading-order": "1.3.1",
+    "landmark-one-main": "1.3.1",
+    "page-has-heading-one": "1.3.1",
+    "autocomplete-valid": "1.3.5",
+    "autocomplete-appropriate": "1.3.5",
+    "target-size": "2.5.8",
+    "frame-title": "4.1.2",
+    "frame-title-unique": "4.1.2",
+    "role-img-alt": "1.1.1",
+    "video-caption": "1.2.2",
+  };
+  return table[ruleId];
+}
