@@ -6,7 +6,7 @@ on:
   pull_request:
 
 jobs:
-  build:
+  build-test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -15,4 +15,13 @@ jobs:
           node-version: "20"
           cache: npm
       - run: npm ci
-      - run: npm run build
+      - name: Typecheck / build
+        run: npm run build
+        env:
+          DATABASE_URL: postgresql://opena11y:opena11y@127.0.0.1:5432/opena11y
+      - name: Unit tests
+        run: npm test
+      - name: Lint (lightweight)
+        run: npm run lint
+      - name: npm audit summary (informational)
+        run: npm audit --audit-level=critical || true

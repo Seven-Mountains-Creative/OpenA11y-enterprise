@@ -4,7 +4,8 @@
 
 | Version | Supported |
 | ------- | --------- |
-| 0.1.x   | Yes       |
+| 0.2.x / unreleased enterprise | Yes (best effort) |
+| 0.1.x | Best effort |
 
 ## Reporting a vulnerability
 
@@ -17,6 +18,9 @@ We aim to acknowledge reports within **5 business days** and will coordinate dis
 
 ## Operational notes
 
-- Run the scanner API on a trusted network; set `SCANNER_API_KEY` when exposing it beyond localhost.
-- Scans execute arbitrary URLs in a headless browser — only scan sites you are authorized to test.
-- Exported reports may contain page URLs, selectors, and snippets from target pages; handle exports accordingly.
+- Prefer the enterprise `api` + `worker` path; legacy scanner HTTP still needs `SCANNER_API_KEY` if exposed.
+- Scans execute authorized URLs in a headless browser — only scan sites you are allowed to test.
+- Exported reports may contain page URLs, selectors, and snippets; treat as sensitive.
+- Production must set strong `SESSION_SECRET` and `CREDENTIALS_ENCRYPTION_KEY`; disable `ALLOW_DEV_OPEN_AUTH` / `SSO_DEV_MOCK`.
+- See [docs/security.md](docs/security.md) for controls inventory and residual risks.
+- Dependency advisories: [docs/npm-audit.md](docs/npm-audit.md).

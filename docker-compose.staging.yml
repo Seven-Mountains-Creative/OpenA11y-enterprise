@@ -1,0 +1,26 @@
+# Staging-oriented overlay — use with base compose:
+#   docker compose -f docker-compose.yml -f docker-compose.staging.yml up --build
+#
+# Does not claim production certification. Tighten secrets, TLS termination,
+# and network policies at the edge (reverse proxy / Cloudflare / load balancer).
+
+services:
+  postgres:
+    ports: [] # do not publish DB to host in staging-like deploys; use internal network
+  redis:
+    ports: []
+  api:
+    environment:
+      NODE_ENV: production
+      COOKIE_SECURE: "1"
+      ALLOW_DEV_OPEN_AUTH: "0"
+      ALLOW_INVITE_TOKEN_IN_RESPONSE: "0"
+      SSO_DEV_MOCK: "0"
+      CORS_ORIGIN: ${CORS_ORIGIN:-https://staging.example.com}
+    restart: unless-stopped
+  worker:
+    environment:
+      NODE_ENV: production
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-1}
+      MONITORING_MAX_SITES_PER_TICK: ${MONITORING_MAX_SITES_PER_TICK:-5}
+    restart: unless-stopped

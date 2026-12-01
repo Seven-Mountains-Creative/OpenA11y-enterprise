@@ -1,5 +1,4 @@
 import { useMemo, useRef, useState } from "react";
-import { useGsapReveal } from "../hooks/useGsapReveal.js";
 import { Link } from "react-router-dom";
 import type { ScanReport } from "@global-wcag/shared";
 import { WCAG22_RULES } from "@global-wcag/shared";
@@ -10,7 +9,9 @@ import { HeroHighlight } from "../components/effects/HeroHighlight.js";
 import { MovingBorder } from "../components/effects/MovingBorder.js";
 import { TextGenerateEffect } from "../components/effects/TextGenerateEffect.js";
 import { BRAND } from "../brand.js";
+import { useAuth } from "../context/AuthContext.js";
 import { useScanStatus } from "../context/ScanStatusContext.js";
+import { useGsapReveal } from "../hooks/useGsapReveal.js";
 import {
   actionableIssues,
   complianceScore,
@@ -18,12 +19,15 @@ import {
   downloadText,
   issuesToCsv,
 } from "../lib/exports.js";
-import { runRemoteScanStream } from "../lib/scanner.js";
+import { downloadJobPdf, runRemoteScanStream } from "../lib/scanner.js";
 
 export function HomePage() {
+  const { can } = useAuth();
+  const canLaunchScan = can("scan:create");
   const [url, setUrl] = useState("https://example.com");
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<ScanReport | null>(null);
+  const [lastJobId, setLastJobId] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [screenshots, setScreenshots] = useState(false);
@@ -200,7 +204,7 @@ export function HomePage() {
               Cancel
             </button>
           ) : null}
-          {!busy ? (
+          {!busy && canLaunchScan ? (
             <MovingBorder
               className="scan-cta"
               innerClassName="scan-cta__inner"
@@ -210,6 +214,7 @@ export function HomePage() {
                 setScanning(true, { phase: "starting", message: url });
                 setErr(null);
                 setReport(null);
+                setLastJobId(null);
                 setLogs([]);
                 const ac = new AbortController();
                 abortRef.current = ac;
@@ -221,6 +226,10 @@ export function HomePage() {
                   const next = await runRemoteScanStream(
                     url,
                     (line) => {
+                      if (line.type === "job") {
+                        setLastJobId(line.jobId);
+                        return;
+                      }
                       const entry = streamLineToLogEntry(line);
                       if (entry) appendLog(entry);
                     },
@@ -258,6 +267,13 @@ export function HomePage() {
             >
               Scan site
             </MovingBorder>
+          ) : null}
+          {!canLaunchScan ? (
+            <p className="muted-sm" style={{ margin: 0 }}>
+              Your role cannot launch scans.{" "}
+              <Link to="/login">Sign in</Link> with a role that has <code>scan:create</code>, or open the{" "}
+              <Link to="/sales">Sales portal</Link> if you are on the sales team.
+            </p>
           ) : null}
         </div>
 
@@ -326,7 +342,37 @@ export function HomePage() {
               >
                 CSV export
               </button>
+              {lastJobId ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void downloadJobPdf(lastJobId, "executive").catch((e) =>
+                        setErr(e instanceof Error ? e.message : String(e))
+                      );
+                    }}
+                  >
+                    Executive PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void downloadJobPdf(lastJobId, "technical").catch((e) =>
+                        setErr(e instanceof Error ? e.message : String(e))
+                      );
+                    }}
+                  >
+                    Technical PDF
+                  </button>
+                </>
+              ) : null}
             </div>
+            {lastJobId ? (
+              <p className="muted-sm">
+                Server PDFs for job <code>{lastJobId}</code> (authorized session required). Email delivery uses SMTP when
+                configured; otherwise console adapter in development.
+              </p>
+            ) : null}
             <p className="muted-sm" style={{ marginBottom: 0, marginTop: "0.75rem" }}>
               {report.disclaimer}
             </p>

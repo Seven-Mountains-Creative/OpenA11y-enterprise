@@ -13,9 +13,21 @@ export default defineConfig({
     },
   },
   server: {
-    /** Dashboard UI — not the scanner API (8787). */
+    /** Dashboard UI — not the API (8787). */
     port: 5173,
     strictPort: false,
     open: true,
+    proxy: {
+      // Same-origin cookies for SSE/session during local enterprise API development
+      "/api": {
+        target: "http://127.0.0.1:8787",
+        changeOrigin: true,
+      },
+      "/health": {
+        target: "http://127.0.0.1:8787",
+        changeOrigin: true,
+      },
+    },
   },
 });
+

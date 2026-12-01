@@ -1,0 +1,122 @@
+# OpenA11y foundation stack (Phase 8 hardened notes)
+# Non-root users; dedicated Redis for BullMQ only; healthchecks on dependencies.
+# Resource limits below are staging-oriented examples — tune for production hosts.
+#
+# Usage:
+#   cp .env.example .env
+#   docker compose up -d postgres redis
+#   npm install && npm run db:migrate && npm run db:seed
+#   npm run dev:enterprise
+#
+# Full stack:
+#   docker compose up --build
+# Staging overlay:
+#   docker compose -f docker-compose.yml -f docker-compose.staging.yml up --build
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-opena11y}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-opena11y_dev_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-opena11y}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-opena11y} -d ${POSTGRES_DB:-opena11y}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+
+  # Dedicated Redis for BullMQ (do not share with unrelated app caches in production).
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  api:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.api
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      PORT: 8787
+      DATABASE_URL: postgresql://${POSTGRES_USER:-opena11y}:${POSTGRES_PASSWORD:-opena11y_dev_change_me}@postgres:5432/${POSTGRES_DB:-opena11y}
+      REDIS_URL: redis://redis:6379
+      ALLOW_DEV_OPEN_AUTH: "0"
+    ports:
+      - "${API_PORT:-8787}:8787"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    user: "node"
+    read_only: false
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: "1.0"
+
+  worker:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.worker
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-opena11y}:${POSTGRES_PASSWORD:-opena11y_dev_change_me}@postgres:5432/${POSTGRES_DB:-opena11y}
+      REDIS_URL: redis://redis:6379
+      ENTERPRISE_API_MODE: "1"
+      WORKER_HEALTH_PORT: "8790"
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-1}
+    ports:
+      - "${WORKER_HEALTH_PORT:-8790}:8790"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    # Playwright often needs privileged syscalls; prefer dedicated worker host hardening.
+    # Chromium in container commonly requires --no-sandbox (already set in worker code).
+    user: "pwuser"
+    shm_size: "1gb"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8790/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+          cpus: "2.0"
+
+volumes:
+  pgdata:
+  redisdata:

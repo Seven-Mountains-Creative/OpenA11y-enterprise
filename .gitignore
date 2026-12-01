@@ -46,3 +46,11 @@ Desktop.ini
 # Optional local screenshots / PDFs from dashboard export
 *.pdf
 screenshots/
+
+# Private report storage (local adapter)
+.data/
+
+# Local report storage
+.data/
+.env
+

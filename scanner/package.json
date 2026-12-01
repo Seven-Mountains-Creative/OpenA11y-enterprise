@@ -1,12 +1,33 @@
 {
   "name": "@global-wcag/scanner",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./ssrf": {
+      "types": "./dist/ssrf.d.ts",
+      "import": "./dist/ssrf.js"
+    },
+    "./scan-runner": {
+      "types": "./dist/scan-runner.d.ts",
+      "import": "./dist/scan-runner.js"
+    },
+    "./scan-request": {
+      "types": "./dist/scan-request.d.ts",
+      "import": "./dist/scan-request.js"
+    }
+  },
   "scripts": {
     "build": "npm run sync-plugins && tsc -p tsconfig.json",
     "sync-plugins": "node scripts/sync-plugin-registry.mjs",
     "dev": "npm run build && npx concurrently -k \"tsc -p tsconfig.json --watch --preserveWatchOutput\" \"node --watch dist/server.js\"",
-    "start": "node dist/server.js"
+    "start": "node dist/server.js",
+    "test": "npm run build && node --test dist/ssrf.test.js"
   },
   "dependencies": {
     "@axe-core/playwright": "^4.10.2",

@@ -1,0 +1,591 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  SUPER_ADMIN
+  DEVELOPMENT_TEAM
+  SALES_MANAGER
+  SALES_REPRESENTATIVE
+  READ_ONLY_VIEWER
+}
+
+enum ScanJobStatus {
+  QUEUED
+  ACTIVE
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum OpportunityStatus {
+  NEW_PROSPECT
+  SCAN_SCHEDULED
+  SCAN_COMPLETE
+  REPORT_SENT
+  DISCOVERY_CALL
+  PROPOSAL_SENT
+  NEGOTIATION
+  WON
+  LOST
+  FOLLOW_UP
+}
+
+enum ScanPreset {
+  QUICK
+  STANDARD_SALES
+  COMPREHENSIVE
+  CUSTOM
+}
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  name          String?
+  passwordHash  String?
+  role          Role      @default(READ_ONLY_VIEWER)
+  emailVerified DateTime?
+  isActive      Boolean   @default(true)
+  /// Optional default sales territory label
+  territory     String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  invitationsSent Invitation[]  @relation("InvitedBy")
+  sessions        Session[]
+  accounts        AuthAccount[]
+  scanJobs        ScanJob[]
+  markets         UserMarket[]
+  prospectsOwned  Prospect[]          @relation("ProspectOwner")
+  opportunitiesOwned SalesOpportunity[] @relation("OpportunityOwner")
+  websitesAssigned Website[]          @relation("WebsiteDeveloper")
+  findingsAssigned AccessibilityFinding[] @relation("FindingAssignee")
+  findingStatusChanges FindingStatusHistory[] @relation("FindingStatusActor")
+  findingComments FindingComment[]
+}
+
+model Invitation {
+  id          String    @id @default(cuid())
+  email       String
+  role        Role      @default(READ_ONLY_VIEWER)
+  tokenHash   String    @unique
+  expiresAt   DateTime
+  acceptedAt  DateTime?
+  createdAt   DateTime  @default(now())
+  invitedById String?
+  invitedBy   User?     @relation("InvitedBy", fields: [invitedById], references: [id], onDelete: SetNull)
+
+  @@index([email])
+  @@index([expiresAt])
+}
+
+/// Server-side session (httpOnly cookie stores opaque token). Compatible with future SSO.
+model Session {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  userAgent String?
+  ip        String?
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+/// OIDC / social account linkage (Google Workspace, Microsoft Entra ID) — Phase 3 providers.
+model AuthAccount {
+  id                String @id @default(cuid())
+  userId            String
+  user              User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  provider          String
+  providerAccountId String
+  accessTokenEnc    String?
+  refreshTokenEnc   String?
+  expiresAt         DateTime?
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+}
+
+enum PleskAuthMethod {
+  API_KEY
+  BASIC
+}
+
+enum PleskConnectionStatus {
+  UNKNOWN
+  MOCK
+  HEALTHY
+  DEGRADED
+  UNREACHABLE
+}
+
+enum PleskHostingStatus {
+  ACTIVE
+  SUSPENDED
+  DISABLED
+  UNKNOWN
+}
+
+enum PleskSyncStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+enum ScanFrequency {
+  MANUAL
+  DAILY
+  WEEKLY
+  BIWEEKLY
+  MONTHLY
+  QUARTERLY
+  CUSTOM
+}
+
+enum FindingWorkflowStatus {
+  OPEN
+  IN_REVIEW
+  ASSIGNED
+  REMEDIATION_IN_PROGRESS
+  PENDING_VERIFICATION
+  RESOLVED
+  ACCEPTED_EXCEPTION
+  FALSE_POSITIVE
+}
+
+enum ScheduledJobKind {
+  SITE_MONITOR
+  PLESK_SYNC
+  SCHEDULER_TICK
+}
+
+enum ScheduledJobStatus {
+  QUEUED
+  ACTIVE
+  COMPLETED
+  FAILED
+  SKIPPED
+}
+
+model Website {
+  id        String    @id @default(cuid())
+  name      String?
+  title     String?
+  baseUrl   String
+  /// Never delete historical reports when Plesk removes a domain — archive instead.
+  archived  Boolean   @default(false)
+  archivedAt DateTime?
+  archivedReason String?
+
+  pleskServerId   String?
+  pleskServer     PleskServer? @relation(fields: [pleskServerId], references: [id], onDelete: SetNull)
+  pleskExternalId String?
+  domainName      String?
+  primaryDomain   String?
+  isAlias         Boolean @default(false)
+  aliasOf         String?
+  subscriptionId  String?
+  subscriptionName String?
+  hostingStatus   PleskHostingStatus @default(UNKNOWN)
+  ownerLogin      String?
+  /// null = unknown / not reported by Plesk (do not assume WordPress).
+  hasWordpress    Boolean?
+
+  marketId String?
+  market   Market? @relation(fields: [marketId], references: [id], onDelete: SetNull)
+  assignedDeveloperId String?
+  assignedDeveloper   User? @relation("WebsiteDeveloper", fields: [assignedDeveloperId], references: [id], onDelete: SetNull)
+
+  monitoringEnabled Boolean @default(false)
+  scanFrequency     ScanFrequency @default(MANUAL)
+  lastScanAt        DateTime?
+  nextScanAt        DateTime?
+  lastHealthScore   Int?
+  lastCriticalCount Int?
+  lastSeriousCount  Int?
+  lastModerateCount Int?
+  lastMinorCount    Int?
+  /// Open findings needing attention (denormalized portfolio signal).
+  openFindingCount  Int @default(0)
+  lastRegressionCount Int @default(0)
+  tags              String[] @default([])
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  scanJobs  ScanJob[]
+  prospects Prospect[]
+  monitoringConfig WebsiteMonitoringConfig?
+  findings AccessibilityFinding[]
+  comparisons ScanComparison[]
+
+  @@unique([pleskServerId, pleskExternalId])
+  @@index([baseUrl])
+  @@index([domainName])
+  @@index([archived, monitoringEnabled])
+  @@index([pleskServerId])
+  @@index([marketId])
+  @@index([assignedDeveloperId])
+  @@index([nextScanAt])
+}
+
+/// Read-only Plesk server configuration. Credentials encrypted server-side only.
+model PleskServer {
+  id            String               @id @default(cuid())
+  displayName   String
+  hostname      String
+  apiEndpoint   String
+  authMethod    PleskAuthMethod      @default(API_KEY)
+  /// AES-GCM blob from @global-wcag/plesk encryptSecret — never expose to browser/crawler.
+  credentialsEnc String?
+  /// When true, use MockPleskClient (dev/test). UI must label as mock, not production.
+  useMock       Boolean              @default(false)
+  tlsVerify     Boolean              @default(true)
+  connectionStatus PleskConnectionStatus @default(UNKNOWN)
+  lastHealthAt  DateTime?
+  lastHealthMessage String?
+  apiVersionHint String?
+  /// Cron-like schedule string (e.g. "0 3 * * *"); null = manual only.
+  syncSchedule  String?
+  tags          String[]             @default([])
+  includeDomains String[]            @default([])
+  excludeDomains String[]            @default([])
+  /// Default monitoring flags applied to newly imported sites.
+  defaultMonitoring Json?
+  lastSyncAt    DateTime?
+  createdAt     DateTime             @default(now())
+  updatedAt     DateTime             @updatedAt
+
+  websites Website[]
+  syncRuns PleskSyncRun[]
+
+  @@index([hostname])
+  @@index([connectionStatus])
+}
+
+model PleskSyncRun {
+  id              String         @id @default(cuid())
+  pleskServerId   String
+  pleskServer     PleskServer    @relation(fields: [pleskServerId], references: [id], onDelete: Cascade)
+  status          PleskSyncStatus @default(QUEUED)
+  startedAt       DateTime?
+  finishedAt      DateTime?
+  domainsSeen     Int            @default(0)
+  createdCount    Int            @default(0)
+  updatedCount    Int            @default(0)
+  archivedCount   Int            @default(0)
+  suspendedCount  Int            @default(0)
+  errorMessage    String?
+  summaryJson     Json?
+  bullJobId       String?
+  createdAt       DateTime       @default(now())
+
+  @@index([pleskServerId, createdAt])
+  @@index([status])
+}
+
+model Market {
+  id        String   @id @default(cuid())
+  name      String
+  code      String?  @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  members   UserMarket[]
+  prospects Prospect[]
+  opportunities SalesOpportunity[]
+  websites  Website[]
+}
+
+model UserMarket {
+  userId   String
+  marketId String
+  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  market   Market @relation(fields: [marketId], references: [id], onDelete: Cascade)
+
+  @@id([userId, marketId])
+  @@index([marketId])
+}
+
+model Prospect {
+  id            String   @id @default(cuid())
+  businessName  String
+  websiteUrl    String
+  contactName   String?
+  /// Prospect contact — must NEVER auto-receive scan report emails.
+  contactEmail  String?
+  industry      String?
+  territory     String?
+  internalNotes String?
+  marketId      String?
+  market        Market?  @relation(fields: [marketId], references: [id], onDelete: SetNull)
+  websiteId     String?
+  website       Website? @relation(fields: [websiteId], references: [id], onDelete: SetNull)
+  ownerId       String?
+  owner         User?    @relation("ProspectOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  opportunities SalesOpportunity[]
+  scanJobs      ScanJob[]
+
+  @@index([ownerId])
+  @@index([marketId])
+  @@index([websiteUrl])
+}
+
+model SalesOpportunity {
+  id                    String            @id @default(cuid())
+  prospectId            String
+  prospect              Prospect          @relation(fields: [prospectId], references: [id], onDelete: Cascade)
+  status                OpportunityStatus @default(NEW_PROSPECT)
+  ownerId               String?
+  owner                 User?             @relation("OpportunityOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  marketId              String?
+  market                Market?           @relation(fields: [marketId], references: [id], onDelete: SetNull)
+  scanJobId             String?           @unique
+  scanJob               ScanJob?          @relation(fields: [scanJobId], references: [id], onDelete: SetNull)
+  recommendedServices   Json?
+  /// Optional admin-configured estimate only — cents; UI must label as estimate.
+  pricingEstimateCents  Int?
+  pricingNote           String?
+  notes                 String?
+  createdAt             DateTime          @default(now())
+  updatedAt             DateTime          @updatedAt
+
+  @@index([ownerId, status])
+  @@index([prospectId])
+  @@index([marketId])
+  @@index([status])
+}
+
+model ScanJob {
+  id              String        @id @default(cuid())
+  status          ScanJobStatus @default(QUEUED)
+  targetUrl       String
+  websiteId       String?
+  website         Website?      @relation(fields: [websiteId], references: [id], onDelete: SetNull)
+  requestedById   String?
+  requestedBy     User?         @relation(fields: [requestedById], references: [id], onDelete: SetNull)
+  prospectId      String?
+  prospect        Prospect?     @relation(fields: [prospectId], references: [id], onDelete: SetNull)
+  /// Historical scan options (preserves config used for this run).
+  configJson      Json
+  progressJson    Json?
+  progressMessage String?
+  progressPhase   String?
+  errorMessage    String?
+  bullJobId       String?
+  startedAt       DateTime?
+  completedAt     DateTime?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  report          ReportArtifact?
+  opportunity     SalesOpportunity?
+  comparisonAsBaseline ScanComparison[] @relation("ComparisonBaseline")
+  comparisonAsCurrent  ScanComparison[] @relation("ComparisonCurrent")
+  findingOccurrences FindingOccurrence[]
+  verificationForFindings AccessibilityFinding[] @relation("VerificationScan")
+
+  @@index([status, createdAt])
+  @@index([requestedById])
+  @@index([websiteId])
+  @@index([targetUrl])
+  @@index([prospectId])
+}
+
+model ReportArtifact {
+  id               String    @id @default(cuid())
+  scanJobId        String    @unique
+  scanJob          ScanJob   @relation(fields: [scanJobId], references: [id], onDelete: Cascade)
+  /// ScanReport.scanId from the engine
+  scanId           String
+  reportJson       Json
+  issueCount       Int
+  score            Int?
+  scoreVersion     Int       @default(1)
+  /// Legacy single path; prefer executive/technical keys
+  storagePath      String?
+  executivePdfKey  String?
+  technicalPdfKey  String?
+  /// pending | sent | skipped | failed | none
+  emailStatus      String?
+  emailMessageId   String?
+  emailError       String?
+  emailSentAt      DateTime?
+  deliveryAttempts Int       @default(0)
+  deliveredAt      DateTime?
+  createdAt        DateTime  @default(now())
+
+  @@index([scanId])
+}
+
+/// Per-site monitoring budget / schedule (never auto-modifies client sites).
+model WebsiteMonitoringConfig {
+  id                      String        @id @default(cuid())
+  websiteId               String        @unique
+  website                 Website       @relation(fields: [websiteId], references: [id], onDelete: Cascade)
+  enabled                 Boolean       @default(true)
+  frequency               ScanFrequency @default(WEEKLY)
+  /// Cap pages per scheduled scan (queue budget).
+  maxPages                Int           @default(15)
+  crawlSite               Boolean       @default(true)
+  /// Spread load: random 0..N minutes added when computing nextScanAt.
+  randomizedOffsetMinutes Int           @default(90)
+  /// Max scheduled scans enqueued per calendar day for this site.
+  dailyScanBudget         Int           @default(1)
+  customCron              String?
+  notes                   String?
+  createdAt               DateTime      @default(now())
+  updatedAt               DateTime      @updatedAt
+}
+
+/// Durable finding tracked across scans for remediation workflow.
+model AccessibilityFinding {
+  id                String                @id @default(cuid())
+  websiteId         String
+  website           Website               @relation(fields: [websiteId], references: [id], onDelete: Cascade)
+  fingerprint       String
+  pageUrl           String?
+  wcagCriterion     String?
+  ruleId            String?
+  selector          String?
+  impact            String?
+  summary           String?
+  status            FindingWorkflowStatus @default(OPEN)
+  assignedToId      String?
+  assignedTo        User?                 @relation("FindingAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
+  dueAt             DateTime?
+  /// Required when status is ACCEPTED_EXCEPTION or FALSE_POSITIVE.
+  documentedReason  String?
+  remediationNotes  String?
+  evidenceRefs      Json?
+  firstSeenAt       DateTime              @default(now())
+  lastSeenAt        DateTime              @default(now())
+  resolvedAt        DateTime?
+  autoVerifiedAt    DateTime?
+  verificationScanJobId String?
+  verificationScanJob   ScanJob?          @relation("VerificationScan", fields: [verificationScanJobId], references: [id], onDelete: SetNull)
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+
+  occurrences FindingOccurrence[]
+  history     FindingStatusHistory[]
+  comments    FindingComment[]
+
+  @@unique([websiteId, fingerprint])
+  @@index([websiteId, status])
+  @@index([assignedToId])
+  @@index([dueAt])
+}
+
+model FindingOccurrence {
+  id         String   @id @default(cuid())
+  findingId  String
+  finding    AccessibilityFinding @relation(fields: [findingId], references: [id], onDelete: Cascade)
+  scanJobId  String
+  scanJob    ScanJob  @relation(fields: [scanJobId], references: [id], onDelete: Cascade)
+  present    Boolean  @default(true)
+  impact     String?
+  pageUrl    String?
+  selector   String?
+  createdAt  DateTime @default(now())
+
+  @@unique([findingId, scanJobId])
+  @@index([scanJobId])
+}
+
+model FindingStatusHistory {
+  id         String                 @id @default(cuid())
+  findingId  String
+  finding    AccessibilityFinding   @relation(fields: [findingId], references: [id], onDelete: Cascade)
+  fromStatus FindingWorkflowStatus?
+  toStatus   FindingWorkflowStatus
+  reason     String?
+  actorId    String?
+  actor      User?                  @relation("FindingStatusActor", fields: [actorId], references: [id], onDelete: SetNull)
+  createdAt  DateTime               @default(now())
+
+  @@index([findingId, createdAt])
+}
+
+model FindingComment {
+  id        String               @id @default(cuid())
+  findingId String
+  finding   AccessibilityFinding @relation(fields: [findingId], references: [id], onDelete: Cascade)
+  authorId  String?
+  author    User?                @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  body      String
+  createdAt DateTime             @default(now())
+
+  @@index([findingId, createdAt])
+}
+
+model ScanComparison {
+  id                 String   @id @default(cuid())
+  websiteId          String?
+  website            Website? @relation(fields: [websiteId], references: [id], onDelete: SetNull)
+  baselineScanJobId  String
+  baselineScanJob    ScanJob  @relation("ComparisonBaseline", fields: [baselineScanJobId], references: [id], onDelete: Cascade)
+  currentScanJobId   String
+  currentScanJob     ScanJob  @relation("ComparisonCurrent", fields: [currentScanJobId], references: [id], onDelete: Cascade)
+  newCount           Int      @default(0)
+  resolvedCount      Int      @default(0)
+  persistentCount    Int      @default(0)
+  severityChangedCount Int    @default(0)
+  scoreDelta         Int?
+  baselineScore      Int?
+  currentScore       Int?
+  pagesAddedCount    Int      @default(0)
+  pagesRemovedCount  Int      @default(0)
+  methodologyDrift   Boolean  @default(false)
+  methodologyNotes   String?
+  summaryJson        Json?
+  disclaimer         String?
+  createdAt          DateTime @default(now())
+
+  @@unique([currentScanJobId])
+  @@index([websiteId, createdAt])
+  @@index([baselineScanJobId])
+}
+
+model ScheduledJob {
+  id          String             @id @default(cuid())
+  kind        ScheduledJobKind
+  status      ScheduledJobStatus @default(QUEUED)
+  websiteId   String?
+  pleskServerId String?
+  payloadJson Json?
+  errorMessage String?
+  bullJobId   String?
+  startedAt   DateTime?
+  finishedAt  DateTime?
+  createdAt   DateTime           @default(now())
+
+  @@index([kind, status, createdAt])
+  @@index([websiteId])
+}
+
+/// Append-only audit trail for sensitive actions (no secrets in metaJson).
+model AuditLog {
+  id         String   @id @default(cuid())
+  action     String
+  actorId    String?
+  actorEmail String?
+  ip         String?
+  userAgent  String?
+  targetType String?
+  targetId   String?
+  metaJson   Json?
+  createdAt  DateTime @default(now())
+
+  @@index([action, createdAt])
+  @@index([actorId, createdAt])
+  @@index([targetType, targetId])
+}

@@ -1,5 +1,8 @@
-import type { ScanIssue, ScanReport } from "@global-wcag/shared";
+import type { ScanReport } from "@global-wcag/shared";
+import { actionableIssues, complianceScore } from "@global-wcag/shared";
 import { jsPDF } from "jspdf";
+
+export { actionableIssues, complianceScore };
 
 export function issuesToCsv(report: ScanReport): string {
   const header = [
@@ -71,21 +74,3 @@ export function developerPdfSummary(report: ScanReport): void {
   doc.save(`wcag-developer-${report.scanId}.pdf`);
 }
 
-/** Rows from axe/custom heuristics — excludes governance checklist templates. */
-export function actionableIssues(report: ScanReport): ScanIssue[] {
-  return report.issues.filter((i) => i.source !== "manual_template");
-}
-
-export function complianceScore(report: ScanReport): number {
-  const relevant = report.criterionResults.filter((c) => c.criterionId !== "4.1.1");
-  if (!relevant.length) return 0;
-  const weights: Record<string, number> = {
-    pass: 1,
-    not_applicable: 1,
-    warning: 0.6,
-    needs_review: 0.4,
-    fail: 0,
-  };
-  const total = relevant.reduce((sum, c) => sum + (weights[c.status] ?? 0), 0);
-  return Math.round((total / relevant.length) * 100);
-}

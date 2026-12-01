@@ -1,0 +1,27 @@
+# API image — non-root `node` user
+FROM node:22-bookworm-slim AS build
+WORKDIR /app
+COPY package.json package-lock.json* ./
+COPY shared ./shared
+COPY database ./database
+COPY scanner ./scanner
+COPY reporting ./reporting
+COPY plesk ./plesk
+COPY api ./api
+COPY dashboard/package.json ./dashboard/package.json
+COPY worker/package.json ./worker/package.json
+RUN npm install --workspace=@global-wcag/shared --workspace=@global-wcag/database --workspace=@global-wcag/scanner --workspace=@global-wcag/reporting --workspace=@global-wcag/plesk --workspace=@global-wcag/api
+RUN npm run build -w @global-wcag/shared \
+ && npm run build -w @global-wcag/database \
+ && npm run build -w @global-wcag/scanner \
+ && npm run build -w @global-wcag/reporting \
+ && npm run build -w @global-wcag/plesk \
+ && npm run build -w @global-wcag/api
+
+FROM node:22-bookworm-slim AS runtime
+WORKDIR /app
+ENV NODE_ENV=production
+COPY --from=build /app /app
+USER node
+EXPOSE 8787
+CMD ["node", "api/dist/server.js"]

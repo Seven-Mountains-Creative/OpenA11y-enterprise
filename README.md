@@ -9,30 +9,31 @@ Automated checks assist WCAG 2.2 evaluation; they do not prove legal conformance
 
 ## Quick start
 
-**Requirements:** Node.js 20+
+**Requirements:** Node.js 20+ (Docker recommended for enterprise mode)
 
 ```bash
 git clone https://github.com/your-org/open-a11y-crawler.git
 cd open-a11y-crawler
 npm install
 npm run setup          # Playwright Chromium (once)
-cp .env.example .env   # optional
+cp .env.example .env
 npm run build
-npm run dev
 ```
 
-- **Dashboard:** http://localhost:5173
-- **Crawler API:** http://localhost:8787
-
-Optional API key:
+**Enterprise foundation** (API + worker + Postgres/Redis):
 
 ```bash
-set SCANNER_API_KEY=your-long-random-secret
-set VITE_SCANNER_KEY=your-long-random-secret
-npm run dev
+npm run docker:up
+npm run db:migrate && npm run db:seed
+npm run dev:enterprise
 ```
 
-Details: [docs/setup.md](docs/setup.md).
+**Legacy sync mode** (no queue/DB): `npm run dev`
+
+- **Dashboard:** http://localhost:5173
+- **API:** http://localhost:8787
+
+Details: [docs/setup.md](docs/setup.md) · [docs/development.md](docs/development.md) · [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
 
 ## What it does
 
@@ -44,10 +45,13 @@ Details: [docs/setup.md](docs/setup.md).
 
 | Path | Purpose |
 |------|---------|
-| `scanner/` | Crawler + scan API (**add checks in `src/checks/plugins/`**) |
-| `dashboard/` | Web UI (GSAP + Framer Motion, [Aceternity UI](https://ui.aceternity.com/components)-inspired effects) |
-| `shared/` | WCAG registry and types |
-| `docs/` | Setup, methodology, [extending checks](docs/extending-checks.md) |
+| `scanner/` | Crawl/scan engine + SSRF (**add checks in `src/checks/plugins/`**) |
+| `api/` | Invitation auth, RBAC, job enqueue, SSE |
+| `worker/` | BullMQ worker → `runScan` |
+| `database/` | Prisma / PostgreSQL |
+| `dashboard/` | Web UI (GSAP + Framer Motion) |
+| `shared/` | WCAG registry, roles, scoring, types |
+| `docs/` | Setup, development, methodology, [extending checks](docs/extending-checks.md) |
 
 ## Add a check
 

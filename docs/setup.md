@@ -1,19 +1,23 @@
 # OpenA11y Crawler — setup
 
-**Contributors:** add custom heuristics via [extending-checks.md](extending-checks.md) (`scanner/src/checks/plugins/`).
+**Contributors:** add custom heuristics via [extending-checks.md](extending-checks.md) (`scanner/src/checks/plugins/`).  
+**Enterprise local stack:** see [development.md](development.md).
 
-This repository is a **monorepo** with three packages:
+This repository is a **monorepo** with workspaces:
 
 | Path | Role |
 |------|------|
-| `shared/` | WCAG 2.2 rule registry and shared TypeScript types |
-| `scanner/` | Playwright web crawler + axe-core scanning API |
-| `dashboard/` | React UI to run crawls and review reports |
+| `shared/` | WCAG 2.2 rule registry, roles, scoring, shared types |
+| `scanner/` | Playwright crawl/scan **engine** (+ optional legacy sync HTTP) |
+| `database/` | Prisma / PostgreSQL |
+| `api/` | Invitation auth, RBAC, job enqueue, SSE |
+| `worker/` | BullMQ worker calling `runScan` |
+| `dashboard/` | React UI |
 
 ## Prerequisites
 
 - Node.js 20+
-- Playwright Chromium: `npm run setup` (from repo root)
+- For enterprise mode: Docker (Postgres + Redis) + Playwright Chromium (`npm run setup`)
 
 ## Install
 
@@ -22,51 +26,45 @@ git clone https://github.com/your-org/open-a11y-crawler.git
 cd open-a11y-crawler
 npm install
 npm run setup
+cp .env.example .env
 npm run build
 ```
 
-## Run locally
+## Run — enterprise foundation (recommended)
 
-From the repo root (starts API + dashboard):
+```bash
+npm run docker:up          # postgres + redis
+npm run db:migrate
+npm run db:seed            # needs SEED_ADMIN_EMAIL / SEED_ADMIN_PASSWORD in .env
+npm run dev:enterprise     # api + worker + dashboard
+```
+
+- **Dashboard:** http://localhost:5173 (proxies `/api` → API)
+- **API:** http://localhost:8787  
+- Dev open auth: `ALLOW_DEV_OPEN_AUTH=1` (never in production)
+
+Queued scan: `POST /api/v1/scans` → worker → `GET /api/v1/scans/:id/report`.
+
+## Run — legacy sync OSS mode
 
 ```bash
 npm run dev
 ```
 
-Or separately:
+Starts legacy scanner HTTP + dashboard. Production require `SCANNER_API_KEY` (min 24 chars) unless using the api/worker stack. SSRF applies to scan URLs.
+
+Optional:
 
 ```bash
-# Scanner API (default http://localhost:8787)
-set SCANNER_API_KEY=your-long-random-secret   # optional; clients send X-GWCAG-Key
-npm run scanner:dev
-
-# Dashboard (default http://localhost:5173)
-set VITE_SCANNER_URL=http://localhost:8787
-set VITE_SCANNER_KEY=your-long-random-secret
-npm run dashboard:dev
+set SCANNER_API_KEY=your-long-random-secret
+set VITE_USE_JOB_QUEUE=0
 ```
 
-## Scanner API
+## Scanner / API notes
 
-Health check: `GET http://localhost:8787/health`
-
-**Single URL:** `POST /api/v1/scan` with JSON `{ "url": "https://example.com" }`
-
-**Site crawl (default):** same endpoint with `crawlSite: true` (default). The crawler:
-
-- Reads `robots.txt` and sitemaps (`/sitemap.xml`, `/sitemap_index.xml`, `/wp-sitemap.xml`, …)
-- Keeps **same-origin** HTML URLs; skips admin paths, feeds, asset URLs, and noisy query strings
-- **Samples** duplicate-heavy patterns (products, events, blog posts) — tune with `crawlSamplePerDuplicatePattern` (1–20)
-- Optional `followInPageLinks: true` to enqueue links found while scanning
-- Set `crawlSite: false` for one page only
-
-**Live progress:** `POST /api/v1/scan/stream` — NDJSON lines: `progress`, `heartbeat`, then `complete` with the full report.
-
-**WAF / Cloudflare:** pass `userAgent`, `extraHeaders`, `navigationWaitUntil`, `navigationTimeoutMs` in the JSON body. Default UA: `SCAN_DEFAULT_USER_AGENT`.
-
-**Plesk staging domains:** `pleskInterstitialBypass` (default true) dismisses the technical-domain interstitial.
-
-Auto-fix hints (not applied automatically): `POST /api/v1/scan/autofix-hints` with `{ "issues": [...] }`.
+- **SSRF:** localhost, private ranges, link-local, cloud metadata, and credentialed URLs are blocked (`scanner/src/ssrf.ts`).
+- **WAF / Cloudflare:** pass `userAgent`, `extraHeaders`, timeouts in the JSON body (same as before).
+- **Plesk staging interstitial:** `pleskInterstitialBypass` (not Plesk inventory API — later phase).
 
 ## Important limitations
 

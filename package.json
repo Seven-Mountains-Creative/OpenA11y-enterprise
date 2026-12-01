@@ -1,20 +1,36 @@
 {
   "name": "global-wcag-auditor-monorepo",
-  "version": "0.1.0",
-  "description": "OpenA11y Crawler — open-source WCAG 2.2 web crawler (Playwright, axe-core, React dashboard)",
+  "version": "0.2.0",
+  "description": "OpenA11y Crawler — WCAG 2.2 accessibility intelligence platform (Playwright, axe-core, React dashboard)",
   "license": "MIT",
   "workspaces": [
     "shared",
     "scanner",
-    "dashboard"
+    "dashboard",
+    "database",
+    "reporting",
+    "plesk",
+    "api",
+    "worker"
   ],
   "scripts": {
-    "build": "npm run build -w shared && npm run build -w scanner && npm run build -w dashboard",
+    "build": "npm run build -w shared && npm run build -w scanner && npm run build -w database && npm run build -w reporting && npm run build -w plesk && npm run build -w api && npm run build -w worker && npm run build -w dashboard",
     "dev": "concurrently -n api,ui -c cyan,magenta \"npm run scanner:dev\" \"npm run dashboard:dev\"",
+    "dev:enterprise": "concurrently -n api,worker,ui -c cyan,yellow,magenta \"npm run api:dev\" \"npm run worker:dev\" \"npm run dashboard:dev\"",
+    "api:dev": "npm run dev -w api",
+    "worker:dev": "npm run dev -w worker",
     "scanner:dev": "npm run dev -w scanner",
     "dashboard:dev": "npm run dev -w dashboard",
     "sync-plugins": "npm run sync-plugins -w scanner",
-    "setup": "npx playwright install chromium"
+    "setup": "npx playwright install chromium",
+    "db:generate": "npm run generate -w database",
+    "db:migrate": "npm run migrate:deploy -w database",
+    "db:migrate:dev": "npm run migrate:dev -w database",
+    "db:seed": "npm run db:seed -w database",
+    "test": "npm run test -w shared && npm run test -w scanner && npm run test -w reporting && npm run test -w plesk && npm run test -w api",
+    "lint": "node scripts/lint-check.mjs",
+    "docker:up": "docker compose up -d postgres redis",
+    "docker:down": "docker compose down"
   },
   "devDependencies": {
     "concurrently": "^9.1.2"

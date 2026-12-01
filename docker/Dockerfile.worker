@@ -1,0 +1,30 @@
+# Worker image — Playwright browsers + non-root pwuser
+FROM mcr.microsoft.com/playwright:v1.59.1-jammy AS build
+WORKDIR /app
+COPY package.json package-lock.json* ./
+COPY shared ./shared
+COPY database ./database
+COPY scanner ./scanner
+COPY reporting ./reporting
+COPY plesk ./plesk
+COPY worker ./worker
+COPY api/package.json ./api/package.json
+COPY dashboard/package.json ./dashboard/package.json
+RUN npm install --workspace=@global-wcag/shared --workspace=@global-wcag/database --workspace=@global-wcag/scanner --workspace=@global-wcag/reporting --workspace=@global-wcag/plesk --workspace=@global-wcag/worker
+RUN npm run build -w @global-wcag/shared \
+ && npm run build -w @global-wcag/database \
+ && npm run build -w @global-wcag/scanner \
+ && npm run build -w @global-wcag/reporting \
+ && npm run build -w @global-wcag/plesk \
+ && npm run build -w @global-wcag/worker
+
+FROM mcr.microsoft.com/playwright:v1.59.1-jammy AS runtime
+WORKDIR /app
+ENV NODE_ENV=production
+ENV ENTERPRISE_API_MODE=1
+ENV WORKER_HEALTH_PORT=8790
+COPY --from=build /app /app
+# Official Playwright image includes `pwuser`
+USER pwuser
+EXPOSE 8790
+CMD ["node", "worker/dist/index.js"]
