@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { ScanReport } from "@global-wcag/shared";
 import { WCAG22_RULES } from "@global-wcag/shared";
@@ -20,6 +20,10 @@ import {
   issuesToCsv,
 } from "../lib/exports.js";
 import { downloadJobPdf, runRemoteScanStream } from "../lib/scanner.js";
+import { PageShell } from "../components/PageShell.js";
+import { EmptyState } from "../components/EmptyState.js";
+import { ErrorAlert } from "../components/ErrorAlert.js";
+import { Button, Checkbox, Input, PageTabs } from "../components/ui/index.js";
 
 export function HomePage() {
   const { can } = useAuth();
@@ -41,8 +45,16 @@ export function HomePage() {
   const [followInPageLinks, setFollowInPageLinks] = useState(false);
   const [samplePerPattern, setSamplePerPattern] = useState(1);
   const [showWaf, setShowWaf] = useState(false);
+  const [homeTab, setHomeTab] = useState("scan");
   const abortRef = useRef<AbortController | null>(null);
   const reportRevealRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (busy) setHomeTab("activity");
+  }, [busy]);
+  useEffect(() => {
+    if (report) setHomeTab("report");
+  }, [report]);
 
   const score = useMemo(() => (report ? complianceScore(report) : null), [report]);
   const actionable = useMemo(() => (report ? actionableIssues(report) : []), [report]);
@@ -71,50 +83,41 @@ export function HomePage() {
   });
 
   return (
+    <PageShell background="aurora-blur" hideHeader>
     <div>
       <header className="hero-panel">
-        <p className="hero-eyebrow">Open source · MIT · local-first</p>
-        <HeroHighlight as="h1">{BRAND.name}</HeroHighlight>
+        <p className="hero-eyebrow">Developer tools</p>
+        <HeroHighlight as="h1">Run a scan</HeroHighlight>
         <TextGenerateEffect
-          words="Crawl your site, run axe-core and custom checks, and ship accessibility triage with confidence."
+          words="Enter a URL, crawl the site, and review accessibility findings you can share with your team."
           className="hero-sub"
         />
         <p className="muted-sm hero-meta">
-          UI effects inspired by{" "}
-          <a href="https://ui.aceternity.com/components" target="_blank" rel="noreferrer">
-            Aceternity UI
-          </a>{" "}
-          · unified blur-reveal motion
+          {BRAND.name} · open source · assists WCAG evaluation (not a legal certificate)
         </p>
       </header>
 
-      <div className="callout">
-        <strong>WCAG 2.2 coverage.</strong> The official specification lists every normative success criterion (A / AA /
-        AAA), many of which need manual judgment or specific user flows. This dashboard runs the{" "}
-        <strong>axe-core</strong> ruleset (automated subset), custom heuristics, and reflow checks — useful for
-        regression triage, not a legal conformance certificate. For the full standard see{" "}
-        <a href="https://www.w3.org/TR/WCAG22/">W3C WCAG 2.2</a>.{" "}
-        <Link to="/manual-aa">Open the Manual AA guide</Link> for what to test by hand, tools, and a full A/AA checklist
-        linked to Understanding docs.
-      </div>
-
-      <div className={`card ${busy ? "card--scanning" : ""}`}>
-        <h3>Run scan</h3>
+      <PageTabs
+        aria-label="Scanner sections"
+        value={homeTab}
+        onValueChange={setHomeTab}
+        tabs={[
+          {
+            id: "scan",
+            label: "Scan",
+            panel: (
+      <div className={busy ? "card card--scanning" : "card"}>
+        <h2 className="section-panel__title">Website to check</h2>
         <p className="muted">
-          With <strong>Crawl site</strong>, the scanner reads <code>robots.txt</code> and sitemaps (same origin), drops
-          Elementor / ajax / preview-style URLs, samples duplicate-heavy paths (products, events, blog posts), and only
-          follows in-page links if you opt in. Progress streams as <code>crawl</code> → <code>navigate</code> →
-          viewport → axe → custom → reflow.
+          Paste a URL and press <strong>Scan site</strong>. Turn on <strong>Crawl site</strong> to sample more pages
+          from the sitemap (same website only). Optional WAF settings stay collapsed until you need them.
         </p>
 
         <div className="row" style={{ marginTop: "0.75rem" }}>
-          <label className="row" style={{ margin: 0, alignItems: "center", gap: "0.5rem" }}>
-            <input type="checkbox" checked={crawlSite} onChange={(e) => setCrawlSite(e.target.checked)} />
-            <span>Crawl site (sitemap-first)</span>
-          </label>
+          <Checkbox checked={crawlSite} onChange={(e) => setCrawlSite(e.target.checked)} label="Crawl site (sitemap-first)" />
           <label className="row" style={{ margin: 0, alignItems: "center", gap: "0.5rem" }}>
             <span>Max pages</span>
-            <input
+            <Input
               type="number"
               min={1}
               max={500}
@@ -126,7 +129,7 @@ export function HomePage() {
           </label>
           <label className="row" style={{ margin: 0, alignItems: "center", gap: "0.5rem" }}>
             <span>Per pattern</span>
-            <input
+            <Input
               type="number"
               min={1}
               max={20}
@@ -137,31 +140,28 @@ export function HomePage() {
               title="URLs kept per product / event / blog-style path group"
             />
           </label>
-          <label className="row" style={{ margin: 0, alignItems: "center", gap: "0.5rem" }}>
-            <input
-              type="checkbox"
-              checked={followInPageLinks}
-              onChange={(e) => setFollowInPageLinks(e.target.checked)}
-              disabled={!crawlSite}
-            />
-            <span>Follow links on each page</span>
-          </label>
+          <Checkbox
+            checked={followInPageLinks}
+            onChange={(e) => setFollowInPageLinks(e.target.checked)}
+            disabled={!crawlSite}
+            label="Follow links on each page"
+          />
         </div>
 
-        <button type="button" className="btn-ghost" onClick={() => setShowWaf(!showWaf)} style={{ marginTop: "0.65rem" }}>
+        <Button type="button" variant="ghost" onClick={() => setShowWaf(!showWaf)} style={{ marginTop: "0.65rem" }}>
           {showWaf ? "Hide" : "Show"} Cloudflare / WAF options
-        </button>
+        </Button>
 
         {showWaf && (
           <div className="stack" style={{ marginTop: "0.75rem", maxWidth: 720 }}>
             <label>
               User-Agent (optional)
-              <input value={scanUa} onChange={(e) => setScanUa(e.target.value)} placeholder="Chrome-like UA" />
+              <Input value={scanUa} onChange={(e) => setScanUa(e.target.value)} placeholder="Chrome-like UA" />
             </label>
             <div className="row row--stretch">
               <label className="grow">
                 WAF header name
-                <input
+                <Input
                   value={wafHeaderName}
                   onChange={(e) => setWafHeaderName(e.target.value)}
                   placeholder="X-GWCAG-Audit"
@@ -169,40 +169,43 @@ export function HomePage() {
               </label>
               <label className="grow">
                 WAF header value
-                <input
+                <Input
                   value={wafHeaderValue}
                   onChange={(e) => setWafHeaderValue(e.target.value)}
                   placeholder="shared secret"
                 />
               </label>
             </div>
-            <label className="row" style={{ margin: 0, alignItems: "center", gap: "0.5rem" }}>
-              <input type="checkbox" checked={pleskBypass} onChange={(e) => setPleskBypass(e.target.checked)} />
-              <span>Dismiss Plesk technical-domain interstitial</span>
-            </label>
-            <label className="row" style={{ margin: 0, alignItems: "center", gap: "0.5rem" }}>
-              <input type="checkbox" checked={pleskTrust} onChange={(e) => setPleskTrust(e.target.checked)} />
-              <span>Tick “trusted 90 days” on Plesk when present</span>
-            </label>
+            <Checkbox
+              checked={pleskBypass}
+              onChange={(e) => setPleskBypass(e.target.checked)}
+              label="Dismiss Plesk technical-domain interstitial"
+            />
+            <Checkbox
+              checked={pleskTrust}
+              onChange={(e) => setPleskTrust(e.target.checked)}
+              label="Tick “trusted 90 days” on Plesk when present"
+            />
           </div>
         )}
 
         <div className="row" style={{ marginTop: "1rem" }}>
-          <input value={url} onChange={(e) => setUrl(e.target.value)} style={{ flex: "1 1 280px" }} />
-          <label className="row" style={{ margin: 0, alignItems: "center", gap: "0.35rem", whiteSpace: "nowrap" }}>
-            <input type="checkbox" checked={screenshots} onChange={(e) => setScreenshots(e.target.checked)} />
-            <span className="muted-sm">Screenshots</span>
-          </label>
+          <Input value={url} onChange={(e) => setUrl(e.target.value)} style={{ flex: "1 1 280px" }} />
+          <Checkbox
+            checked={screenshots}
+            onChange={(e) => setScreenshots(e.target.checked)}
+            label="Screenshots"
+          />
           {busy ? (
-            <button
+            <Button
               type="button"
-              className="danger"
+              variant="danger"
               onClick={() => {
                 abortRef.current?.abort();
               }}
             >
               Cancel
-            </button>
+            </Button>
           ) : null}
           {!busy && canLaunchScan ? (
             <MovingBorder
@@ -270,129 +273,175 @@ export function HomePage() {
           ) : null}
           {!canLaunchScan ? (
             <p className="muted-sm" style={{ margin: 0 }}>
-              Your role cannot launch scans.{" "}
-              <Link to="/login">Sign in</Link> with a role that has <code>scan:create</code>, or open the{" "}
-              <Link to="/sales">Sales portal</Link> if you are on the sales team.
+              Your account cannot start scans.{" "}
+              <Link to="/login">Sign in</Link> with a scanning role, or use{" "}
+              <Link to="/sales">Scan a website</Link> if you are on the sales team.
             </p>
           ) : null}
         </div>
 
         {busy && (
           <p className="muted-sm" style={{ marginTop: "0.65rem", marginBottom: 0 }}>
-            Long runs still emit heartbeats and phase lines — only worry if nothing new appears for several minutes.
+            Large crawls can take several minutes. Progress appears on the Activity tab.
           </p>
         )}
-        {err ? <p className="err-text">{err}</p> : null}
+        {err ? (
+          <ErrorAlert title="Scan could not finish" hint="Your settings are still here — fix the issue and try again.">
+            {err}
+          </ErrorAlert>
+        ) : null}
       </div>
-
-      {(busy || logs.length > 0) && (
-        <div ref={logRevealRef} className="activity-log-wrap">
-          <ScanActivityLog entries={logs} />
-        </div>
-      )}
-
-      {report && (
-        <div ref={reportRevealRef}>
-          <div className="card">
-            <h3>Summary</h3>
-            <p className="score-line">
-              Heuristic score (not a conformance claim):{" "}
-              <strong>
-                {score != null ? <AnimatedScore value={score} /> : "—"}
-              </strong>
-              /100
-            </p>
-            <p className="muted">
-              Issues in report: {report.issues.length}
-              {actionable.length !== report.issues.length
-                ? ` (${actionable.length} automated/heuristic, ${report.issues.length - actionable.length} manual checklist)`
-                : ""}
-            </p>
-            <p className="muted-sm">
-              Actionable: {actionable.length} row(s)
-              {failCount > 0 ? ` · ${failCount} marked fail` : ""}. Heuristic score ({score}/100) counts every WCAG
-              criterion as “needs review” until you document passes — a low number is normal and does not mean the site
-              failed 56% of accessibility.
-            </p>
-            {report.contrastFalsePositivesSuppressed ? (
-              <p className="muted-sm">
-                {report.contrastFalsePositivesSuppressed} axe contrast flag(s) were not listed — in-page
-                re-check showed WCAG AA contrast at the painted pixels (common Elementor/sticky false positives).
-              </p>
-            ) : null}
-            {report.crawlSummary ? (
-              <p className="muted-sm">
-                Crawl: {report.crawlSummary.pagesScanned} page(s) audited ·{" "}
-                {report.crawlSummary.urlsQueuedForAudit ?? report.crawlSummary.sitemapUrlsFound} URL(s) queued after
-                sampling · {report.crawlSummary.sitemapUrlsFound} post-filter sitemap URL(s) ·{" "}
-                {report.crawlSummary.sitemapDocumentsFetched} sitemap file(s)
-                {report.crawlSummary.followInPageLinks ? " · link following on" : " · link following off"}
-                {report.crawlSummary.queueCap ? ` · queue cap ${report.crawlSummary.queueCap}` : ""}
-              </p>
-            ) : null}
-            <div className="export-row">
-              <button type="button" onClick={() => downloadJson(`scan-${report.scanId}.json`, report)}>
-                JSON export
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  downloadText(`scan-${report.scanId}.csv`, issuesToCsv(report), "text/csv;charset=utf-8")
+            ),
+          },
+          {
+            id: "activity",
+            label: "Activity",
+            badge: logs.length || undefined,
+            panel: (
+              <div ref={logRevealRef} className="activity-log-wrap">
+                {busy || logs.length > 0 ? (
+                  <ScanActivityLog entries={logs} />
+                ) : (
+                  <EmptyState
+                    title="No activity yet"
+                    description="Start a scan from the Scan tab — progress appears here while it runs."
+                    action={
+                      <Button type="button" variant="secondary" onClick={() => setHomeTab("scan")}>
+                        Go to Scan
+                      </Button>
+                    }
+                  />
+                )}
+              </div>
+            ),
+          },
+          {
+            id: "report",
+            label: "Report",
+            badge: report ? "Ready" : undefined,
+            panel: report ? (
+              <div ref={reportRevealRef}>
+                <h2 className="section-panel__title">Summary</h2>
+                <p className="score-line">
+                  Heuristic score (not a conformance claim):{" "}
+                  <strong>{score != null ? <AnimatedScore value={score} /> : "—"}</strong>
+                  /100
+                </p>
+                <p className="muted">
+                  Issues in report: {report.issues.length}
+                  {actionable.length !== report.issues.length
+                    ? ` (${actionable.length} automated/heuristic, ${report.issues.length - actionable.length} manual checklist)`
+                    : ""}
+                </p>
+                <p className="muted-sm">
+                  Actionable: {actionable.length} row(s)
+                  {failCount > 0 ? ` · ${failCount} marked fail` : ""}. Heuristic score ({score}/100) is severity-weighted
+                  findings health (SCORE_VERSION 5): critical/serious weigh more and can cap the number; passes never inflate it;
+                  untested manual criteria and AAA-only axe rows are excluded. Not a conformance claim.
+                </p>
+                {report.contrastFalsePositivesSuppressed ? (
+                  <p className="muted-sm">
+                    {report.contrastFalsePositivesSuppressed} axe contrast flag(s) were not listed — in-page re-check
+                    showed WCAG AA contrast at the painted pixels (common Elementor/sticky false positives).
+                  </p>
+                ) : null}
+                {report.crawlSummary ? (
+                  <p className="muted-sm">
+                    Crawl: {report.crawlSummary.pagesScanned} page(s) audited ·{" "}
+                    {report.crawlSummary.urlsQueuedForAudit ?? report.crawlSummary.sitemapUrlsFound} URL(s) queued after
+                    sampling · {report.crawlSummary.sitemapUrlsFound} post-filter sitemap URL(s) ·{" "}
+                    {report.crawlSummary.sitemapDocumentsFetched} sitemap file(s)
+                    {report.crawlSummary.followInPageLinks ? " · link following on" : " · link following off"}
+                    {report.crawlSummary.queueCap ? ` · queue cap ${report.crawlSummary.queueCap}` : ""}
+                  </p>
+                ) : null}
+                <div className="export-row">
+                  <Button type="button" onClick={() => downloadJson(`scan-${report.scanId}.json`, report)}>
+                    JSON export
+                  </Button>
+                  <Button
+                    type="button"
+                    onClick={() =>
+                      downloadText(`scan-${report.scanId}.csv`, issuesToCsv(report), "text/csv;charset=utf-8")
+                    }
+                  >
+                    CSV export
+                  </Button>
+                  {lastJobId ? (
+                    <>
+                      <Button
+                        type="button"
+                        onClick={() => {
+                          void downloadJobPdf(lastJobId, "executive").catch((e) =>
+                            setErr(e instanceof Error ? e.message : String(e))
+                          );
+                        }}
+                      >
+                        Executive PDF
+                      </Button>
+                      <Button
+                        type="button"
+                        onClick={() => {
+                          void downloadJobPdf(lastJobId, "technical").catch((e) =>
+                            setErr(e instanceof Error ? e.message : String(e))
+                          );
+                        }}
+                      >
+                        Technical PDF
+                      </Button>
+                    </>
+                  ) : null}
+                </div>
+                {lastJobId ? (
+                  <p className="muted-sm">
+                    Server PDFs for job <code>{lastJobId}</code> (authorized session required). Email delivery uses SMTP
+                    when configured; otherwise console adapter in development.
+                  </p>
+                ) : null}
+                <p className="muted-sm" style={{ marginBottom: "0.75rem", marginTop: "0.75rem" }}>
+                  {report.disclaimer}
+                </p>
+                <ScanReportView report={report} />
+              </div>
+            ) : (
+              <EmptyState
+                title="No report yet"
+                description="Finish a scan to see the score, issues, and downloadable exports here."
+                action={
+                  <Button type="button" variant="secondary" onClick={() => setHomeTab("scan")}>
+                    Go to Scan
+                  </Button>
                 }
-              >
-                CSV export
-              </button>
-              {lastJobId ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void downloadJobPdf(lastJobId, "executive").catch((e) =>
-                        setErr(e instanceof Error ? e.message : String(e))
-                      );
-                    }}
-                  >
-                    Executive PDF
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void downloadJobPdf(lastJobId, "technical").catch((e) =>
-                        setErr(e instanceof Error ? e.message : String(e))
-                      );
-                    }}
-                  >
-                    Technical PDF
-                  </button>
-                </>
-              ) : null}
-            </div>
-            {lastJobId ? (
-              <p className="muted-sm">
-                Server PDFs for job <code>{lastJobId}</code> (authorized session required). Email delivery uses SMTP when
-                configured; otherwise console adapter in development.
-              </p>
-            ) : null}
-            <p className="muted-sm" style={{ marginBottom: 0, marginTop: "0.75rem" }}>
-              {report.disclaimer}
-            </p>
-          </div>
-          <div className="card">
-            <ScanReportView report={report} />
-          </div>
-        </div>
-      )}
-
-      <div className="card">
-        <h3>WCAG 2.2 additions (registry)</h3>
-        <ul className="registry-list">
-          {wcag22New.map((r) => (
-            <li key={r.id}>
-              <strong style={{ color: "var(--text)" }}>{r.id}</strong> {r.name} ({r.level}) — {r.automationLevel}
-            </li>
-          ))}
-        </ul>
-      </div>
+              />
+            ),
+          },
+          {
+            id: "coverage",
+            label: "Coverage",
+            panel: (
+              <>
+                <div className="callout" style={{ marginBottom: "1rem" }}>
+                  <strong>What these checks cover.</strong> Automated rules (axe-core), custom heuristics, and reflow
+                  checks help you triage issues. They are not a legal conformance certificate. See{" "}
+                  <a href="https://www.w3.org/TR/WCAG22/">W3C WCAG 2.2</a>
+                  {" · "}
+                  <Link to="/manual-aa">Manual checks guide</Link> for hand testing.
+                </div>
+                <h2 className="section-panel__title">Newer WCAG 2.2 criteria</h2>
+                <ul className="registry-list">
+                  {wcag22New.map((r) => (
+                    <li key={r.id}>
+                      <strong style={{ color: "var(--text)" }}>{r.id}</strong> {r.name} ({r.level}) —{" "}
+                      {r.automationLevel}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ),
+          },
+        ]}
+      />
     </div>
+    </PageShell>
   );
 }

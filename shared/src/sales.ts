@@ -1,38 +1,70 @@
 /** Sales portal presets, opportunity statuses, and evidence-based recommendation categories. */
 
-export const SCAN_PRESETS = ["QUICK", "STANDARD_SALES", "COMPREHENSIVE", "CUSTOM"] as const;
+export const SCAN_PRESETS = [
+  "QUICK",
+  "STANDARD_SALES",
+  "COMPREHENSIVE",
+  "INTERNAL_DEEP",
+  "CUSTOM",
+] as const;
 export type ScanPresetId = (typeof SCAN_PRESETS)[number];
 
 export const SCAN_PRESET_META: Record<
   ScanPresetId,
-  { label: string; description: string; maxPages: number; crawlSite: boolean; customOnly?: boolean }
+  {
+    label: string;
+    description: string;
+    maxPages: number;
+    crawlSite: boolean;
+    /** Sales UI/API custom depth — Development Team / Admin only. */
+    customOnly?: boolean;
+    /** Thorough internal audit suite — Development Team / Admin only; never the sales default. */
+    internalOnly?: boolean;
+  }
 > = {
   QUICK: {
     label: "Quick Scan",
-    description: "Fast triage — sitemap sample up to ~10 pages.",
-    maxPages: 10,
+    description: "Sales demo path — home + up to 4 high-value pages (5 max).",
+    maxPages: 5,
     crawlSite: true,
   },
   STANDARD_SALES: {
     label: "Standard Sales Audit",
-    description: "Representative sample up to ~50 pages for prospect conversations.",
+    description: "Deeper sample up to ~50 pages when an explicit mid-depth audit is requested.",
     maxPages: 50,
     crawlSite: true,
   },
   COMPREHENSIVE: {
     label: "Comprehensive Audit",
-    description: "Broader crawl up to ~150 pages (still not a conformance certificate).",
+    description:
+      "Heavier sales/API crawl up to ~150 pages with richer template sampling — still not the internal deep suite. Not the sales demo default.",
     maxPages: 150,
     crawlSite: true,
   },
+  INTERNAL_DEEP: {
+    label: "Internal Deep Audit",
+    description:
+      "Thorough automated internal suite for full city/org sites: up to ~350 pages, in-page link follow, axe best-practice, IBM + Lighthouse + Alfa ACT + HTML_CodeSniffer engines, a11y-tree / skip-link activation, interaction states/re-scan, PDF byte triage, contrast-over-image, media-deep, text-spacing/zoom, target-size, live regions, form errors, reading-order, mobile 375 pack, coverage gaps. Never the sales portal default.",
+    maxPages: 350,
+    crawlSite: true,
+    internalOnly: true,
+  },
   CUSTOM: {
     label: "Custom",
-    description: "Admin/dev-configured depth and options.",
-    maxPages: 150,
+    description: "Admin/dev-configured depth and options (can exceed the sales 5-page demo cap; hard cap 500).",
+    maxPages: 350,
     crawlSite: true,
     customOnly: true,
   },
 };
+
+/** Hard page budget for the default sales portal/API path (QUICK). */
+export const SALES_DEMO_MAX_PAGES = SCAN_PRESET_META.QUICK.maxPages;
+
+/** True when the preset is the internal thorough suite (not sales demo). */
+export function isInternalDeepPreset(preset: ScanPresetId): boolean {
+  return preset === "INTERNAL_DEEP";
+}
 
 export const ACCESSIBILITY_STANDARDS = ["WCAG22_A", "WCAG22_AA", "WCAG22_AAA"] as const;
 export type AccessibilityStandard = (typeof ACCESSIBILITY_STANDARDS)[number];

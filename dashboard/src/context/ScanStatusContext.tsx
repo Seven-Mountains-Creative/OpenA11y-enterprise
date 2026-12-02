@@ -2,6 +2,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useState,
   type ReactNode,
@@ -20,12 +21,24 @@ type ScanStatusContextValue = ScanStatusState & {
 
 const ScanStatusContext = createContext<ScanStatusContextValue | null>(null);
 
+function syncScanActiveDom(active: boolean): void {
+  if (typeof document === "undefined") return;
+  document.documentElement.dataset.scanActive = active ? "on" : "off";
+  document.documentElement.classList.toggle("shell-scanning", active);
+  window.dispatchEvent(new Event("opena11y:scan-active"));
+}
+
 export function ScanStatusProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<ScanStatusState>({
     active: false,
     phase: null,
     message: null,
   });
+
+  useEffect(() => {
+    syncScanActiveDom(state.active);
+    return () => syncScanActiveDom(false);
+  }, [state.active]);
 
   const setScanning = useCallback(
     (active: boolean, meta?: { phase?: string; message?: string }) => {

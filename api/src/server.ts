@@ -17,6 +17,7 @@ import { pleskRoutes } from "./routes/plesk.js";
 import { remediationRoutes } from "./routes/remediation.js";
 import { salesRoutes } from "./routes/sales.js";
 import { scanRoutes } from "./routes/scans.js";
+import { srPreviewRoutes } from "./routes/sr-preview.js";
 
 const cfg = loadApiConfig();
 const app = express();
@@ -80,16 +81,19 @@ const loginLimiter = createRateLimiter({
   windowMs: 15 * 60_000,
   keyFn: (req) => `login:${req.ip ?? "unknown"}`,
 });
-const scanLimiter = createRateLimiter({
+/** Submit-only: progress GET/SSE must not share the create budget (poll spam was causing 429). */
+const scanSubmitLimiter = createRateLimiter({
   name: "scan-submit",
   limit: cfg.rateLimitScan,
   windowMs: 60 * 60_000,
+  methods: ["POST"],
 });
 
 app.use("/api/v1/auth/login", loginLimiter);
 app.use("/api/v1/auth", authRoutes(cfg));
-app.use("/api/v1/scans", scanLimiter, scanRoutes(cfg));
-app.use("/api/v1/sales", scanLimiter, salesRoutes(cfg));
+app.use("/api/v1/scans", scanSubmitLimiter, scanRoutes(cfg));
+app.use("/api/v1/sr-preview", scanSubmitLimiter, srPreviewRoutes(cfg));
+app.use("/api/v1/sales", scanSubmitLimiter, salesRoutes(cfg));
 app.use("/api/v1/plesk", pleskRoutes(cfg));
 app.use("/api/v1/markets", marketRoutes(cfg));
 app.use("/api/v1/monitoring", monitoringRoutes(cfg));

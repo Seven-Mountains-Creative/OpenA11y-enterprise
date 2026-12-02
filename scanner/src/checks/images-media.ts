@@ -1,14 +1,23 @@
 import type { Page } from "playwright";
+import { CONSENT_BANNER_CSS_SELECTORS } from "@global-wcag/shared";
 import type { CustomFinding } from "./types.js";
 
 /** Images, image maps, decorative vs informative heuristics. */
 export async function runImageMediaChecks(page: Page): Promise<CustomFinding[]> {
-  return page.evaluate(() => {
+  return page.evaluate((cmpSel) => {
     const out: CustomFinding[] = [];
+    const inConsent = (el: Element) => {
+      try {
+        return Boolean(el.closest(cmpSel));
+      } catch {
+        return false;
+      }
+    };
     const maxImg = 200;
     let imgIdx = 0;
     document.querySelectorAll("img").forEach((img) => {
       if (imgIdx++ > maxImg) return;
+      if (inConsent(img)) return;
       const role = img.getAttribute("role");
       const alt = img.getAttribute("alt");
       if (role === "presentation" || role === "none") return;
@@ -40,6 +49,7 @@ export async function runImageMediaChecks(page: Page): Promise<CustomFinding[]> 
 
     document.querySelectorAll("map area[href]").forEach((area, idx) => {
       if (idx > 80) return;
+      if (inConsent(area)) return;
       const alt = area.getAttribute("alt");
       if (alt === null || !String(alt).trim()) {
         out.push({
@@ -55,6 +65,7 @@ export async function runImageMediaChecks(page: Page): Promise<CustomFinding[]> 
 
     document.querySelectorAll("[role='img']").forEach((el, idx) => {
       if (idx > 80) return;
+      if (inConsent(el)) return;
       const labelled =
         el.getAttribute("aria-label")?.trim() ||
         el.getAttribute("aria-labelledby")?.trim() ||
@@ -72,5 +83,5 @@ export async function runImageMediaChecks(page: Page): Promise<CustomFinding[]> 
     });
 
     return out;
-  });
+  }, CONSENT_BANNER_CSS_SELECTORS);
 }

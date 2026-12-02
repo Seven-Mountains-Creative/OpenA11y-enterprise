@@ -55,6 +55,8 @@ const TRACKING_PARAM_KEYS = new Set([
   "ref",
   "source",
   "affiliate",
+  /** Universal Consent Privacy Framework post-Accept reload token. */
+  "_ucpf",
 ]);
 
 /**
@@ -145,6 +147,91 @@ export function applyRepresentativeSampling(
     out.push(url);
   }
   return out;
+}
+
+/** Path segments that usually matter most in a short sales demo crawl. */
+const HIGH_VALUE_PATH_RE =
+  /^\/(about|about-us|company|team|contact|contact-us|support|help|services?|solutions?|products?|pricing|plans?|features?|demo|get-started|start|book|schedule|accessibility|a11y|legal|privacy|terms)(\/|$)/i;
+
+/**
+ * Score a URL for sales/demo crawl priority (higher = scan sooner).
+ * Seed / home win; then contact/about/services-style paths; deep product/blog URLs last.
+ */
+export function highValuePageScore(url: string, seedUrl?: string): number {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return 0;
+  }
+  const path = (u.pathname.replace(/\/+$/, "") || "/").toLowerCase();
+  let score = 10;
+
+  if (seedUrl) {
+    try {
+      const seedPath = (new URL(seedUrl).pathname.replace(/\/+$/, "") || "/").toLowerCase();
+      if (path === seedPath) score += 1000;
+    } catch {
+      /* ignore */
+    }
+  }
+  if (path === "/") score += 900;
+  if (HIGH_VALUE_PATH_RE.test(path)) score += 200;
+  // Prefer shallow paths over deep template noise.
+  const depth = path === "/" ? 0 : path.split("/").filter(Boolean).length;
+  score -= depth * 15;
+  if (duplicateBucketKey(url) !== `__full__:${url}`) score -= 40;
+  return score;
+}
+
+/**
+ * Stable sort: seed/home and high-value marketing pages before long-tail templates.
+ */
+export function prioritizeHighValueUrls(urls: string[], seedUrl?: string): string[] {
+  return [...urls].sort((a, b) => {
+    const d = highValuePageScore(b, seedUrl) - highValuePageScore(a, seedUrl);
+    if (d !== 0) return d;
+    return a.localeCompare(b);
+  });
+}
+
+/**
+ * Scale sitemap fetch budget with the page audit cap so sales demos (≤5 pages)
+ * do not walk large sitemap indexes before scanning.
+ */
+export function sitemapDiscoveryBudget(maxPages: number): {
+  maxPageUrls: number;
+  maxSitemapDocuments: number;
+  maxQueue: number;
+} {
+  const pages = Math.max(1, Math.min(500, Math.floor(maxPages)));
+  if (pages <= 5) {
+    return {
+      maxPageUrls: Math.max(pages * 8, 40),
+      maxSitemapDocuments: 6,
+      maxQueue: Math.max(pages * 8, 40),
+    };
+  }
+  if (pages <= 20) {
+    return {
+      maxPageUrls: Math.min(5000, Math.max(pages * 20, 200)),
+      maxSitemapDocuments: 20,
+      maxQueue: Math.min(5000, Math.max(pages * 20, 200)),
+    };
+  }
+  // City / org sites (INTERNAL_DEEP ~350): wider sitemap walk, still capped politely
+  if (pages > 150) {
+    return {
+      maxPageUrls: Math.min(8000, Math.max(pages * 25, 2000)),
+      maxSitemapDocuments: 200,
+      maxQueue: Math.min(8000, Math.max(pages * 25, 2000)),
+    };
+  }
+  return {
+    maxPageUrls: Math.min(5000, Math.max(pages * 30, 400)),
+    maxSitemapDocuments: 120,
+    maxQueue: Math.min(5000, Math.max(pages * 30, 400)),
+  };
 }
 
 function duplicateBucketKey(url: string): string {

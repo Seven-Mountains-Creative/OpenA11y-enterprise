@@ -37,6 +37,8 @@ export function animateBlurReveal(
   opts?: { selector?: string; stagger?: number }
 ): gsap.core.Timeline | gsap.core.Tween | null {
   if (!motionEnabled()) return null;
+  /* Sales portal owns its GSAP timelines — avoid dual opacity/y on the same surface. */
+  if (!opts?.selector && container.querySelector(".sales-experience")) return null;
 
   if (opts?.selector) {
     const targets = container.querySelectorAll<HTMLElement>(opts.selector);

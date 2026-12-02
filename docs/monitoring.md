@@ -39,14 +39,26 @@ RBAC: Dev Team + Super Admin manage; Sales/Read-Only may read (limited).
 
 ## Portfolio
 
-`GET /api/v1/monitoring/portfolio` — live counts (monitored, due, open findings, pending verification, sites with new findings, methodology-drift comparisons).
+`GET /api/v1/monitoring/portfolio` — live counts (monitored, due, open findings, pending verification, sites with new findings, methodology-drift comparisons). Read-only; does **not** merge domains.
+
+`POST /api/v1/monitoring/consolidate-domains` — merge duplicate `Website` rows that share a **canonical domain** (lowercase host, `www.` stripped, `https` origin, no path). Requires `monitoring:manage` (CSRF-covered). The Monitoring UI calls this once on load when the user can manage.
+
+`GET /api/v1/monitoring/websites/:id` — monitoring config, recent comparisons, and **scan history** for that domain.
+
+`POST /api/v1/monitoring/websites/:id/run-now` — queue one manual scan. **Idempotent per domain:** if a `QUEUED` or `ACTIVE` job already exists for that website, responds `409` with `{ jobId, status }` instead of creating another. Portfolio `topAttention` rows include `inFlightScan: { id, status } | null` so the UI can show Queued / Scanning… and hide Run now. The scheduled-monitoring tick also skips sites that already have an in-flight job.
+
+`POST /api/v1/monitoring/websites/:id/scan-jobs/:jobId/cancel` — cancel a **QUEUED** job (`CANCELLED` + best-effort BullMQ remove). **ACTIVE** (and terminal) jobs return `409`; mid-crawl cancel is not supported. After cancel, Run now is available again.
+
+### Domain identity
+
+New scans (Home / API / Sales) call `findOrCreateWebsiteForUrl`: rescans attach to the existing Website and update score/status rather than creating another attention row. Sales still creates a new prospect/opportunity; QUICK vs INTERNAL_DEEP presets are unchanged.
 
 ## Enable a site
 
 1. Ensure the website exists (inventory sync or prior scan).
 2. `PUT /api/v1/monitoring/websites/:id` with `{ enabled: true, frequency: "WEEKLY", maxPages: 15 }` or use **Monitoring** UI.
 3. Wait for tick / **Run now**, or complete any scan to create findings + baseline.
-4. Open **Remediation** → update status → **Queue verification scan** after fix (human fixes the site; OpenA11y only re-scans).
+4. From Monitoring **Attention** (or Hosted sites), open **Findings** → update status → **Queue verification scan** after fix (human fixes the site; OpenA11y only re-scans).
 
 ## Env
 

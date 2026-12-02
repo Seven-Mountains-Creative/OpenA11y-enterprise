@@ -4,16 +4,23 @@ import { can } from "../auth/permissions.js";
 import {
   loadUserFromSessionToken,
   readSessionToken,
+  setSessionCookie,
   type SessionUser,
 } from "../auth/session.js";
 import type { ApiConfig } from "../config.js";
 
 export function createAuthMiddleware(cfg: ApiConfig) {
-  return async function attachUser(req: Request, _res: Response, next: NextFunction) {
+  return async function attachUser(req: Request, res: Response, next: NextFunction) {
     try {
       const token = readSessionToken(req, cfg);
       req.sessionToken = token;
-      req.user = (await loadUserFromSessionToken(token)) ?? undefined;
+      const loaded = await loadUserFromSessionToken(token, cfg);
+      req.user = loaded.user ?? undefined;
+      req.sessionCookieShouldRefresh = loaded.shouldRefreshCookie;
+      /** Sliding cookie Max-Age so active users are not surprised by an expired browser cookie. */
+      if (loaded.user && loaded.shouldRefreshCookie && token) {
+        setSessionCookie(res, token, cfg);
+      }
       next();
     } catch (e) {
       next(e);

@@ -37,7 +37,7 @@ npm run dev:enterprise
 ### Auth flows
 
 - **CSRF:** `GET /api/v1/auth/csrf` → send `X-CSRF-Token` on cookie-authenticated mutations (Bearer skips CSRF).
-- **Login:** `POST /api/v1/auth/login` `{ email, password }` → httpOnly `oa_session` cookie (+ optional `sessionToken`).
+- **Login:** `POST /api/v1/auth/login` `{ email, password }` → persistent httpOnly `oa_session` cookie (`SESSION_TTL_DAYS`, default 30) (+ optional `sessionToken` for Bearer clients). Refresh/tab-close keep you signed in; see [authentication.md](authentication.md).
 - **Invite (no public signup):** `POST /api/v1/auth/invitations` (needs `user:invite`). Production **does not** return raw tokens; use `POST /api/v1/auth/invitations/:id/regenerate-token` for one-time admin reveal. Dev may set `ALLOW_INVITE_TOKEN_IN_RESPONSE=1`.
 - **Accept:** `POST /api/v1/auth/accept-invitation` `{ token, password, name? }`.
 - **SSO (live):** `GET /api/v1/auth/oauth/google/start` or `.../microsoft/start` (requires OAuth app env vars). Invitation-only: account or pending invite required.

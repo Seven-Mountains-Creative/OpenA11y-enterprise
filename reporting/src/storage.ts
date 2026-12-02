@@ -1,7 +1,12 @@
 import { createReadStream, existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Readable } from "node:stream";
+import {
+  findMonorepoRoot,
+  legacyLocalReportStorageRoots,
+  resolveLocalReportStorageRoot,
+} from "./paths.js";
 
 export interface ReportStorage {
   put(key: string, data: Buffer, contentType?: string): Promise<string>;
@@ -12,13 +17,30 @@ export interface ReportStorage {
   openReadStream(key: string): Promise<Readable>;
 }
 
+function sanitizeKey(key: string): string {
+  return key.replace(/\\/g, "/").replace(/\.\./g, "").replace(/^\/+/, "");
+}
+
 /** Local filesystem storage for development / single-node deploy. */
 export class LocalReportStorage implements ReportStorage {
-  constructor(private readonly rootDir: string) {}
+  constructor(
+    private readonly rootDir: string,
+    private readonly legacyRoots: string[] = []
+  ) {}
 
-  private abs(key: string): string {
-    const safe = key.replace(/\\/g, "/").replace(/\.\./g, "").replace(/^\/+/, "");
-    return path.join(this.rootDir, safe);
+  private abs(key: string, root: string = this.rootDir): string {
+    return path.join(root, sanitizeKey(key));
+  }
+
+  /** Prefer canonical root; fall back to legacy worker/api package-relative dirs. */
+  private resolveExisting(key: string): string | null {
+    const primary = this.abs(key);
+    if (existsSync(primary)) return primary;
+    for (const root of this.legacyRoots) {
+      const candidate = this.abs(key, root);
+      if (existsSync(candidate)) return candidate;
+    }
+    return null;
   }
 
   async put(key: string, data: Buffer): Promise<string> {
@@ -29,19 +51,43 @@ export class LocalReportStorage implements ReportStorage {
   }
 
   async get(key: string): Promise<Buffer> {
-    return readFile(this.abs(key));
+    const found = this.resolveExisting(key);
+    if (!found) {
+      throw Object.assign(new Error(`ENOENT: no such file or directory, open '${this.abs(key)}'`), {
+        code: "ENOENT",
+      });
+    }
+    // Heal split roots: copy legacy → canonical so future reads stay consistent.
+    const primary = this.abs(key);
+    if (found !== primary) {
+      await mkdir(path.dirname(primary), { recursive: true });
+      try {
+        await copyFile(found, primary);
+        return readFile(primary);
+      } catch {
+        return readFile(found);
+      }
+    }
+    return readFile(found);
   }
 
   async exists(key: string): Promise<boolean> {
-    return existsSync(this.abs(key));
+    return this.resolveExisting(key) !== null;
   }
 
   resolveUri(key: string): string {
-    return `file://${this.abs(key).replace(/\\/g, "/")}`;
+    const found = this.resolveExisting(key) ?? this.abs(key);
+    return `file://${found.replace(/\\/g, "/")}`;
   }
 
   async openReadStream(key: string): Promise<Readable> {
-    return createReadStream(this.abs(key));
+    const found = this.resolveExisting(key);
+    if (!found) {
+      throw Object.assign(new Error(`ENOENT: no such file or directory, open '${this.abs(key)}'`), {
+        code: "ENOENT",
+      });
+    }
+    return createReadStream(found);
   }
 }
 
@@ -99,6 +145,7 @@ export function createReportStorageFromEnv(): ReportStorage {
       prefix: process.env.REPORT_S3_PREFIX,
     });
   }
-  const root = process.env.REPORT_STORAGE_DIR ?? path.resolve(process.cwd(), ".data", "reports");
-  return new LocalReportStorage(root);
+  const root = resolveLocalReportStorageRoot();
+  const legacy = legacyLocalReportStorageRoots(findMonorepoRoot()).filter((dir) => dir !== root);
+  return new LocalReportStorage(root, legacy);
 }

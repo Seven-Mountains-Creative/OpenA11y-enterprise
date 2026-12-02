@@ -1,12 +1,18 @@
 import type { Page } from "playwright";
+import { CONSENT_BANNER_CSS_SELECTORS } from "@global-wcag/shared";
 import type { CustomFinding } from "./types.js";
 
 /** Inline SVG graphics without titles (heuristic). */
 export async function runSvgInlineChecks(page: Page): Promise<CustomFinding[]> {
-  return page.evaluate(() => {
+  return page.evaluate((cmpSel) => {
     const out: CustomFinding[] = [];
     document.querySelectorAll("svg").forEach((svg, idx) => {
       if (idx > 120) return;
+      try {
+        if (svg.closest(cmpSel)) return;
+      } catch {
+        /* ignore */
+      }
       if (svg.closest("button, a, [role='button']")) return;
       if (
         svg.closest(
@@ -38,5 +44,5 @@ export async function runSvgInlineChecks(page: Page): Promise<CustomFinding[]> {
       }
     });
     return out;
-  });
+  }, CONSENT_BANNER_CSS_SELECTORS);
 }

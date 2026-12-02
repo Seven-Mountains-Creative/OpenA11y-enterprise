@@ -33,7 +33,7 @@ export function Sparkles({ density = 48 }: { density?: number }) {
         const px = s.x * canvas.width;
         const py = s.y * canvas.height;
         const alpha = s.a * (0.55 + 0.45 * Math.sin(t * 0.002 + s.tw));
-        ctx.fillStyle = `rgba(125, 211, 252, ${alpha})`;
+        ctx.fillStyle = `rgba(203, 180, 232, ${alpha})`;
         ctx.beginPath();
         ctx.arc(px, py, s.r, 0, Math.PI * 2);
         ctx.fill();

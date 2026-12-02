@@ -39,7 +39,13 @@ export function recommendationsFromReport(report: ScanReport): ServiceRecommenda
   const buckets = new Map<ServiceCategory, { criteria: Set<string>; count: number }>();
 
   for (const issue of actionable) {
-    const cat = CRITERION_TO_CATEGORY[issue.wcagCriterion] ?? "process_manual_review";
+    const ruleId = (issue.customRuleId || "").toLowerCase();
+    const cat: ServiceCategory =
+      ruleId.includes("pdf")
+        ? "documents_pdf"
+        : issue.thirdParty === true
+          ? "process_manual_review"
+          : (CRITERION_TO_CATEGORY[issue.wcagCriterion] ?? "process_manual_review");
     const row = buckets.get(cat) ?? { criteria: new Set<string>(), count: 0 };
     row.criteria.add(issue.wcagCriterion);
     row.count += 1;

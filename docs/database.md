@@ -13,4 +13,4 @@ Users/sessions/invitations; Website + Plesk inventory; ScanJob + ReportArtifact;
 
 - Website archive preserves historical ScanJob/ReportArtifact rows
 - Plesk credentials stored as ciphertext (`credentialsEnc`)
-- Seed creates Super Admin only when `SEED_ADMIN_EMAIL` + `SEED_ADMIN_PASSWORD` set
+- Seed upserts Super Admin when `SEED_ADMIN_EMAIL` + `SEED_ADMIN_PASSWORD` set; optional Sales Representative when `SEED_SALES_EMAIL` + `SEED_SALES_PASSWORD` set (no wipe)

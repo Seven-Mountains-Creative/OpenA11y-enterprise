@@ -4,6 +4,7 @@ import {
   ScheduledJobKind,
   ScheduledJobStatus,
 } from "@global-wcag/database";
+import { IN_FLIGHT_SCAN_STATUSES } from "@global-wcag/shared";
 import { Queue } from "bullmq";
 import type { Redis } from "ioredis";
 
@@ -171,6 +172,25 @@ export async function enqueueSiteMonitorScan(opts: {
       },
     });
     throw new Error("Site not eligible for monitoring");
+  }
+
+  const inFlight = await prisma.scanJob.findFirst({
+    where: {
+      websiteId: site.id,
+      status: { in: [...IN_FLIGHT_SCAN_STATUSES] as ScanJobStatus[] },
+    },
+    select: { id: true, status: true },
+  });
+  if (inFlight) {
+    await prisma.scheduledJob.update({
+      where: { id: opts.scheduledJobId },
+      data: {
+        status: ScheduledJobStatus.SKIPPED,
+        finishedAt: new Date(),
+        errorMessage: `Skipped: scan already ${inFlight.status} (${inFlight.id})`,
+      },
+    });
+    return inFlight.id;
   }
 
   await prisma.scheduledJob.update({

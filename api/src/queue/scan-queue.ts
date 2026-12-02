@@ -43,6 +43,17 @@ export async function enqueueScanJob(cfg: ApiConfig, scanJobId: string): Promise
   return String(job.id);
 }
 
+/** Remove a waiting/delayed BullMQ job (best-effort). Used when cancelling QUEUED scans. */
+export async function removeQueuedScanJob(cfg: ApiConfig, scanJobId: string): Promise<boolean> {
+  const q = getScanQueue(cfg);
+  try {
+    const removed = await q.remove(scanJobId);
+    return removed > 0;
+  } catch {
+    return false;
+  }
+}
+
 export async function closeQueue(): Promise<void> {
   if (queue) {
     await queue.close();

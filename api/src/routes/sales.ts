@@ -1,9 +1,9 @@
 import { Router } from "express";
 import {
   OpportunityStatus,
+  Prisma,
   prisma,
   ScanJobStatus,
-  type Prisma,
 } from "@global-wcag/database";
 import { validateScanTargetUrl } from "@global-wcag/scanner";
 import {
@@ -11,6 +11,8 @@ import {
   OPPORTUNITY_STATUSES,
   SCAN_PRESET_META,
   SCAN_PRESETS,
+  SCORE_VERSION,
+  buildSalesScanBrief,
   recommendationsFromReport,
   type AccessibilityStandard,
   type OpportunityStatus as OppStatus,
@@ -23,30 +25,65 @@ import type { ApiConfig } from "../config.js";
 import { requirePermission } from "../middleware/auth.js";
 import { writeAudit } from "../lib/audit.js";
 import { checkDomainRateLimit, clampMaxPages } from "../lib/scan-guards.js";
+import {
+  SALES_DEFAULT_PRESET,
+  SALES_DEFAULT_STANDARD,
+  businessNameFromWebsiteUrl,
+  salesCrawlSamplePerPattern,
+} from "../lib/sales-defaults.js";
+import { findOrCreateWebsiteForUrl } from "../lib/website-resolve.js";
 import { enqueueScanJob } from "../queue/scan-queue.js";
 import { canAccessProspect, prospectListWhere } from "../sales/access.js";
 
-const createSalesScanSchema = z.object({
-  websiteUrl: z.string().min(1),
-  businessName: z.string().min(1).max(200),
-  contactName: z.string().max(120).optional().nullable(),
-  contactEmail: z.string().email().optional().nullable().or(z.literal("")),
-  industry: z.string().max(120).optional().nullable(),
-  territory: z.string().max(120).optional().nullable(),
-  marketId: z.string().optional().nullable(),
-  internalNotes: z.string().max(4000).optional().nullable(),
-  preset: z.enum(SCAN_PRESETS as unknown as [ScanPresetId, ...ScanPresetId[]]),
-  accessibilityStandard: z.enum(
-    ACCESSIBILITY_STANDARDS as unknown as [AccessibilityStandard, ...AccessibilityStandard[]]
-  ),
-  /** Report delivery: always to authenticated rep — prospect email never auto-receives. */
-  emailReportToRep: z.boolean().default(true),
-  authorizedAcknowledgement: z.literal(true),
-  customMaxPages: z.number().int().min(1).max(500).optional(),
-  customCrawlSite: z.boolean().optional(),
-  pricingEstimateCents: z.number().int().min(0).optional().nullable(),
-  pricingNote: z.string().max(500).optional().nullable(),
-});
+/**
+ * Primary sales payload is `{ url }` (+ authorization ack).
+ * Advanced fields remain optional for admin/dev/API integrations — not the sales home UI.
+ */
+const createSalesScanSchema = z
+  .object({
+    /** Preferred minimal field for sales UI. */
+    url: z.string().min(1).optional(),
+    /** Alias kept for older clients. */
+    websiteUrl: z.string().min(1).optional(),
+    businessName: z.string().min(1).max(200).optional(),
+    contactName: z.string().max(120).optional().nullable(),
+    contactEmail: z.string().email().optional().nullable().or(z.literal("")),
+    industry: z.string().max(120).optional().nullable(),
+    territory: z.string().max(120).optional().nullable(),
+    marketId: z.string().optional().nullable(),
+    internalNotes: z.string().max(4000).optional().nullable(),
+    preset: z.enum(SCAN_PRESETS as unknown as [ScanPresetId, ...ScanPresetId[]]).optional(),
+    accessibilityStandard: z
+      .enum(ACCESSIBILITY_STANDARDS as unknown as [AccessibilityStandard, ...AccessibilityStandard[]])
+      .optional(),
+    /** Report delivery: always to authenticated rep — prospect email never auto-receives. */
+    emailReportToRep: z.boolean().default(true),
+    authorizedAcknowledgement: z.literal(true),
+    customMaxPages: z.number().int().min(1).max(500).optional(),
+    customCrawlSite: z.boolean().optional(),
+    pricingEstimateCents: z.number().int().min(0).optional().nullable(),
+    pricingNote: z.string().max(500).optional().nullable(),
+  })
+  .superRefine((body, ctx) => {
+    if (!(body.url?.trim() || body.websiteUrl?.trim())) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "url is required",
+        path: ["url"],
+      });
+    }
+  })
+  .transform((body) => {
+    const websiteUrl = (body.websiteUrl?.trim() || body.url?.trim() || "") as string;
+    return {
+      ...body,
+      websiteUrl,
+      businessName: body.businessName?.trim() || undefined,
+      preset: body.preset ?? SALES_DEFAULT_PRESET,
+      accessibilityStandard: body.accessibilityStandard ?? SALES_DEFAULT_STANDARD,
+      emailReportToRep: body.emailReportToRep !== false,
+    };
+  });
 
 async function userMarketIds(userId: string): Promise<string[]> {
   if (userId === "dev-open-auth") return [];
@@ -64,12 +101,34 @@ function presetToScanOptions(
     preset === "CUSTOM" && custom?.maxPages != null ? custom.maxPages : meta.maxPages;
   const crawlSite =
     preset === "CUSTOM" && custom?.crawlSite != null ? custom.crawlSite : meta.crawlSite;
+  // AAA maps to A+AA+applicable AAA scanner scope; A/AA stay at A+AA.
   const scope =
     standard === "WCAG22_AAA" ? "A+AA+AAA" : standard === "WCAG22_A" ? "A+AA" : "A+AA";
+  /** Sales demo (QUICK ≤5): light sitemap + shorter settle. Deeper presets keep full discovery. */
+  const salesDemo = preset === "QUICK" && maxPages <= 5;
+  const internalDeep = preset === "INTERNAL_DEEP";
   return {
     crawlSite,
     maxPages,
-    followInPageLinks: false,
+    followInPageLinks: internalDeep,
+    crawlSamplePerDuplicatePattern: salesCrawlSamplePerPattern(preset),
+    preferHighValuePages: true,
+    ...(salesDemo
+      ? {
+          maxSitemapDocuments: 6,
+          settleQuietMs: 350,
+          settleMaxMs: 5_000,
+        }
+      : {}),
+    ...(internalDeep
+      ? {
+          maxSitemapDocuments: 160,
+          settleQuietMs: 700,
+          settleMaxMs: 12_000,
+          axeIncludeBestPractice: true,
+          deepAuditPacks: true,
+        }
+      : {}),
     wcagConformanceScope: scope as "A+AA" | "A+AA+AAA",
     includeWcagPrincipleChecklists: true,
     includeWcag22NewStubs: true,
@@ -84,6 +143,12 @@ export function salesRoutes(cfg: ApiConfig): Router {
       presets: SCAN_PRESETS.map((id) => ({ id, ...SCAN_PRESET_META[id] })),
       standards: ACCESSIBILITY_STANDARDS,
       statuses: OPPORTUNITY_STATUSES,
+      /** Applied automatically by POST /scans when omitted (sales home sends only url + ack). */
+      defaults: {
+        preset: SALES_DEFAULT_PRESET,
+        accessibilityStandard: SALES_DEFAULT_STANDARD,
+        emailReportToRep: true,
+      },
       disclaimer:
         "Automated scans assist WCAG evaluation and do not prove legal conformance. Prospect contact emails never receive report deliveries automatically.",
     });
@@ -175,13 +240,18 @@ export function salesRoutes(cfg: ApiConfig): Router {
     }
 
     const data = parsed.data;
-    if (data.preset === "CUSTOM") {
-      const allowCustom =
+    if (data.preset === "CUSTOM" || data.preset === "INTERNAL_DEEP") {
+      const allowDeep =
         can(req.user!.role, "admin:system") ||
         req.user!.role === "DEVELOPMENT_TEAM" ||
         req.user!.id === "dev-open-auth";
-      if (!allowCustom) {
-        res.status(403).json({ error: "Custom preset requires Development Team or Admin" });
+      if (!allowDeep) {
+        res.status(403).json({
+          error:
+            data.preset === "INTERNAL_DEEP"
+              ? "Internal deep audit requires Development Team or Admin"
+              : "Custom preset requires Development Team or Admin",
+        });
         return;
       }
     }
@@ -201,18 +271,23 @@ export function salesRoutes(cfg: ApiConfig): Router {
     }
 
     const ownerId = req.user!.id === "dev-open-auth" ? null : req.user!.id;
-    const scanOpts = presetToScanOptions(data.preset, data.accessibilityStandard, {
-      maxPages: clampMaxPages(cfg, data.customMaxPages),
+    const businessName =
+      data.businessName || businessNameFromWebsiteUrl(validated.url);
+    const resolvedOpts = presetToScanOptions(data.preset, data.accessibilityStandard, {
+      maxPages: data.customMaxPages,
       crawlSite: data.customCrawlSite,
     });
+    const scanOpts = {
+      ...resolvedOpts,
+      maxPages: clampMaxPages(cfg, resolvedOpts.maxPages, resolvedOpts.maxPages),
+    };
 
-    const website = await prisma.website.create({
-      data: { baseUrl: validated.url, name: data.businessName },
-    });
+    // Same canonical domain → same Website (monitoring attention row); new prospect/opportunity still created.
+    const { website } = await findOrCreateWebsiteForUrl(validated.url, { name: businessName });
 
     const prospect = await prisma.prospect.create({
       data: {
-        businessName: data.businessName,
+        businessName,
         websiteUrl: validated.url,
         contactName: data.contactName || null,
         contactEmail: data.contactEmail ? data.contactEmail : null,
@@ -228,6 +303,9 @@ export function salesRoutes(cfg: ApiConfig): Router {
     const configJson: Record<string, unknown> = {
       url: validated.url,
       ...scanOpts,
+      /** Real issue JPEG evidence for sales results (capped in scanner). */
+      captureScreenshots: true,
+      maxScreenshotIssues: 48,
       salesPreset: data.preset,
       accessibilityStandard: data.accessibilityStandard,
       emailReportToRep: data.emailReportToRep !== false,
@@ -325,7 +403,266 @@ export function salesRoutes(cfg: ApiConfig): Router {
       res.status(404).json({ error: "Opportunity not found" });
       return;
     }
-    res.json({ opportunity });
+
+    /** Prior jobs for this prospect (never deleted by rescan). Latest is also `opportunity.scanJobId`. */
+    const scanHistory = await prisma.scanJob.findMany({
+      where: { prospectId: opportunity.prospectId },
+      orderBy: { createdAt: "desc" },
+      take: 25,
+      select: {
+        id: true,
+        status: true,
+        createdAt: true,
+        completedAt: true,
+        progressMessage: true,
+        report: {
+          select: {
+            score: true,
+            issueCount: true,
+            executivePdfKey: true,
+            technicalPdfKey: true,
+          },
+        },
+      },
+    });
+
+    res.json({ opportunity, scanHistory });
+  });
+
+  /**
+   * Queue a new ScanJob for the same prospect/website. Keeps all prior jobs, reports, and PDFs.
+   * Updates opportunity.scanJobId to the new job (latest results); history via prospect.scanJobs.
+   */
+  router.post(
+    "/opportunities/:id/rescan",
+    requirePermission("scan:create", cfg),
+    async (req, res) => {
+      if (!can(req.user!.role, "sales:prospect") && req.user!.id !== "dev-open-auth") {
+        res.status(403).json({ error: "Missing permission: sales:prospect" });
+        return;
+      }
+
+      const ack = req.body?.authorizedAcknowledgement;
+      if (ack !== true) {
+        res.status(400).json({ error: "authorizedAcknowledgement must be true" });
+        return;
+      }
+
+      const marketIds = await userMarketIds(req.user!.id);
+      const opportunity = await prisma.salesOpportunity.findUnique({
+        where: { id: req.params.id },
+        include: {
+          prospect: true,
+          scanJob: { select: { id: true, status: true, configJson: true } },
+        },
+      });
+      if (!opportunity || !canAccessProspect(req.user!, opportunity.prospect, marketIds)) {
+        res.status(404).json({ error: "Opportunity not found" });
+        return;
+      }
+
+      const inFlight = await prisma.scanJob.findFirst({
+        where: {
+          prospectId: opportunity.prospectId,
+          status: { in: [ScanJobStatus.QUEUED, ScanJobStatus.ACTIVE] },
+        },
+        select: { id: true, status: true },
+      });
+      if (inFlight) {
+        res.status(409).json({
+          error: "A scan is already in progress for this prospect",
+          jobId: inFlight.id,
+          status: inFlight.status,
+        });
+        return;
+      }
+
+      const websiteUrl = opportunity.prospect.websiteUrl;
+      const validated = await validateScanTargetUrl(websiteUrl, { followRedirects: true });
+      if (!validated.ok) {
+        res.status(400).json({ error: validated.error });
+        return;
+      }
+      if (!checkDomainRateLimit(cfg, req, res, validated.url)) {
+        return;
+      }
+
+      const ownerId = req.user!.id === "dev-open-auth" ? null : req.user!.id;
+      const priorConfig =
+        opportunity.scanJob?.configJson && typeof opportunity.scanJob.configJson === "object"
+          ? (opportunity.scanJob.configJson as Record<string, unknown>)
+          : {};
+
+      const resolvedOpts = presetToScanOptions(SALES_DEFAULT_PRESET, SALES_DEFAULT_STANDARD);
+      const scanOpts = {
+        ...resolvedOpts,
+        maxPages: clampMaxPages(cfg, resolvedOpts.maxPages, resolvedOpts.maxPages),
+      };
+
+      const configJson: Record<string, unknown> = {
+        ...priorConfig,
+        url: validated.url,
+        ...scanOpts,
+        captureScreenshots: true,
+        maxScreenshotIssues: 48,
+        salesPreset: SALES_DEFAULT_PRESET,
+        accessibilityStandard: SALES_DEFAULT_STANDARD,
+        emailReportToRep: priorConfig.emailReportToRep !== false,
+        neverEmailProspectContact: true,
+        authorizedAcknowledgement: true,
+        rescanOfJobId: opportunity.scanJobId ?? null,
+      };
+
+      const previousJobId = opportunity.scanJobId;
+
+      const job = await prisma.scanJob.create({
+        data: {
+          status: ScanJobStatus.QUEUED,
+          targetUrl: validated.url,
+          websiteId: opportunity.prospect.websiteId,
+          prospectId: opportunity.prospectId,
+          requestedById: ownerId,
+          configJson: configJson as Prisma.InputJsonValue,
+          progressMessage: "Queued rescan",
+          progressPhase: "init",
+        },
+      });
+
+      await prisma.salesOpportunity.update({
+        where: { id: opportunity.id },
+        data: {
+          scanJobId: job.id,
+          status: OpportunityStatus.SCAN_SCHEDULED,
+          recommendedServices: Prisma.DbNull,
+        },
+      });
+
+      try {
+        const bullJobId = await enqueueScanJob(cfg, job.id);
+        await prisma.scanJob.update({ where: { id: job.id }, data: { bullJobId } });
+      } catch (e) {
+        const message = e instanceof Error ? e.message : String(e);
+        await prisma.scanJob.update({
+          where: { id: job.id },
+          data: {
+            status: ScanJobStatus.FAILED,
+            errorMessage: message,
+            completedAt: new Date(),
+          },
+        });
+        if (previousJobId) {
+          await prisma.salesOpportunity.update({
+            where: { id: opportunity.id },
+            data: { scanJobId: previousJobId },
+          });
+        }
+        res.status(503).json({ error: "Queue unavailable", detail: message, jobId: job.id });
+        return;
+      }
+
+      await writeAudit({
+        action: "sales.scan_rescan",
+        req,
+        targetType: "scanJob",
+        targetId: job.id,
+        meta: {
+          opportunityId: opportunity.id,
+          prospectId: opportunity.prospectId,
+          previousJobId,
+        },
+      });
+
+      res.status(202).json({
+        opportunityId: opportunity.id,
+        prospectId: opportunity.prospectId,
+        jobId: job.id,
+        previousJobId,
+        targetUrl: validated.url,
+        note: "Prior scan jobs and PDFs are retained. Opportunity now points at this new job.",
+        eventsUrl: `/api/v1/scans/${job.id}/events`,
+        statusUrl: `/api/v1/scans/${job.id}`,
+      });
+    }
+  );
+
+  /**
+   * Sales-grade report brief from the same ReportArtifact.reportJson as the main scanner.
+   * ACL: sales:opportunity + canAccessProspect (owner / market team / admin).
+   * Screenshots are real issue JPEGs when the job ran with captureScreenshots.
+   */
+  router.get("/opportunities/:id/report", requirePermission("sales:opportunity", cfg), async (req, res) => {
+    const marketIds = await userMarketIds(req.user!.id);
+    const opportunity = await prisma.salesOpportunity.findUnique({
+      where: { id: req.params.id },
+      include: {
+        prospect: true,
+        scanJob: {
+          include: {
+            report: true,
+          },
+        },
+      },
+    });
+    if (!opportunity || !canAccessProspect(req.user!, opportunity.prospect, marketIds)) {
+      res.status(404).json({ error: "Opportunity not found" });
+      return;
+    }
+    if (!can(req.user!.role, "report:read") && req.user!.id !== "dev-open-auth") {
+      res.status(403).json({ error: "Missing permission: report:read" });
+      return;
+    }
+    const artifact = opportunity.scanJob?.report;
+    if (!artifact?.reportJson) {
+      res.status(404).json({ error: "Report not ready" });
+      return;
+    }
+
+    const report = artifact.reportJson as unknown as ScanReport;
+    // Prefer recomputed findings health when artifact was stored under older SCORE_VERSION.
+    const useStored =
+      typeof artifact.score === "number" &&
+      typeof artifact.scoreVersion === "number" &&
+      artifact.scoreVersion >= SCORE_VERSION;
+    const brief = buildSalesScanBrief(report, {
+      storedScore: useStored ? artifact.score : undefined,
+      maxScreenshots: 24,
+      maxBarriers: 8,
+    });
+
+    await writeAudit({
+      action: "sales.report_read",
+      req,
+      targetType: "salesOpportunity",
+      targetId: opportunity.id,
+      meta: {
+        jobId: opportunity.scanJobId,
+        screenshotCount: brief.screenshots.length,
+      },
+    });
+
+    res.json({
+      opportunityId: opportunity.id,
+      jobId: opportunity.scanJobId,
+      prospect: {
+        id: opportunity.prospect.id,
+        businessName: opportunity.prospect.businessName,
+        websiteUrl: opportunity.prospect.websiteUrl,
+      },
+      downloads: {
+        executivePdf: artifact.executivePdfKey
+          ? `/api/v1/scans/${opportunity.scanJobId}/reports/executive.pdf`
+          : null,
+        technicalPdf: artifact.technicalPdfKey
+          ? `/api/v1/scans/${opportunity.scanJobId}/reports/technical.pdf`
+          : null,
+        fullJson:
+          opportunity.scanJobId && can(req.user!.role, "report:read")
+            ? `/api/v1/scans/${opportunity.scanJobId}/report`
+            : null,
+      },
+      brief,
+      recommendedServices: opportunity.recommendedServices ?? brief.recommendations,
+    });
   });
 
   router.get("/opportunities", requirePermission("sales:opportunity", cfg), async (req, res) => {

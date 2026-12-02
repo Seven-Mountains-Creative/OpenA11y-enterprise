@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import type { Permission } from "@global-wcag/shared";
-import { apiGet, apiSend, userCan, type AuthUser } from "../lib/api.js";
+import { apiGet, apiRoot, apiSend, userCan, type AuthUser } from "../lib/api.js";
 import { ensureCsrfToken } from "../lib/scanner.js";
 
 interface ProvidersInfo {
@@ -33,6 +33,22 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+/** Fetch /me without treating network blips as logout. */
+async function fetchSessionUser(): Promise<
+  { kind: "ok"; user: AuthUser } | { kind: "unauthenticated" } | { kind: "transient" }
+> {
+  try {
+    const res = await fetch(`${apiRoot()}/api/v1/auth/me`, { credentials: "include" });
+    if (res.status === 401) return { kind: "unauthenticated" };
+    if (!res.ok) return { kind: "transient" };
+    const data = (await res.json()) as { user?: AuthUser };
+    if (!data.user) return { kind: "unauthenticated" };
+    return { kind: "ok", user: data.user };
+  } catch {
+    return { kind: "transient" };
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [loading, setLoading] = useState(true);
@@ -42,11 +58,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await ensureCsrfToken();
     try {
       const [me, prov] = await Promise.all([
-        apiGet<{ user: AuthUser }>("/api/v1/auth/me").catch(() => null),
+        fetchSessionUser(),
         apiGet<ProvidersInfo>("/api/v1/auth/providers").catch(() => null),
       ]);
-      setUser(me?.user ?? null);
-      setProviders(prov);
+      if (me.kind === "ok") {
+        setUser(me.user);
+      } else if (me.kind === "unauthenticated") {
+        setUser(null);
+      }
+      // transient: keep previous user (stay signed in through blips / API restarts mid-refresh)
+      if (prov) setProviders(prov);
     } finally {
       setLoading(false);
     }
@@ -59,7 +80,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const login = useCallback(async (email: string, password: string) => {
     const data = await apiSend<{ user: AuthUser }>("POST", "/api/v1/auth/login", { email, password });
     setUser(data.user);
-    await ensureCsrfToken();
+    await ensureCsrfToken(true);
   }, []);
 
   const logout = useCallback(async () => {
@@ -74,7 +95,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         name,
       });
       setUser(data.user);
-      await ensureCsrfToken();
+      await ensureCsrfToken(true);
     },
     []
   );

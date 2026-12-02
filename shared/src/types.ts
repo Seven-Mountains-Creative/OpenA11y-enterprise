@@ -11,6 +11,19 @@ export type ConformanceStatus =
   | "not_applicable"
   | "needs_review";
 
+/**
+ * Honest per-SC evaluation label for coverage matrices / sales reports.
+ * Maps onto `ConformanceStatus` for scoring compatibility.
+ */
+export type CriterionEvaluationKind =
+  | "confirmed_violation"
+  | "potential_issue"
+  | "manual_review_required"
+  | "automated_pass"
+  | "not_applicable"
+  | "not_tested"
+  | "unable_to_evaluate";
+
 export type AutoFixEligibility =
   | "none"
   | "safe_with_verification"
@@ -87,6 +100,11 @@ export interface SiteCrawlSummary {
   followInPageLinks?: boolean;
   /** Max URLs kept per duplicate-heavy path pattern when sampling. */
   crawlSamplePerDuplicatePattern?: number;
+  /**
+   * INTERNAL_DEEP: high-value same-origin links seen in nav / on-page but not audited
+   * (coverage gaps vs scanned set).
+   */
+  unscannedHighValueLinks?: string[];
 }
 
 export interface ScanProgressPayload {
@@ -126,8 +144,35 @@ export interface CriterionScanResult {
   criterionId: string;
   automationLevel: AutomationLevel;
   status: ConformanceStatus;
+  /** Explicit evaluation outcome for coverage reporting (never silent omit). */
+  evaluationKind: CriterionEvaluationKind;
+  /** Short reason shown in coverage matrices. */
+  evaluationReason: string;
   issues: ScanIssue[];
   notes?: string;
+}
+
+export interface WcagCoverageBucketCounts {
+  confirmed_violation: number;
+  potential_issue: number;
+  manual_review_required: number;
+  automated_pass: number;
+  not_applicable: number;
+  not_tested: number;
+  unable_to_evaluate: number;
+}
+
+/** Roll-up of every registry SC for a scan (honest automated vs manual posture). */
+export interface WcagCoverageMatrix {
+  totalCriteria: number;
+  /** Excludes removed SCs such as 4.1.1. */
+  inScopeCriteria: number;
+  buckets: WcagCoverageBucketCounts;
+  /** Share of in-scope SCs with automated_pass or confirmed_violation/potential from automation. */
+  automatedSignalPercent: number;
+  /** Share still needing human/AT evidence (manual_review_required + not_tested). */
+  manualOutstandingPercent: number;
+  disclaimer: string;
 }
 
 export interface ScanReport {
@@ -157,4 +202,9 @@ export interface ScanReport {
    * (common on Elementor sticky/layered layouts). Not listed in `issues`.
    */
   contrastFalsePositivesSuppressed?: number;
+  /**
+   * axe/custom rows skipped because the target lived under a consent-management /
+   * cookie-banner CMP node (or was a 1×1 helper iframe). Not listed in `issues`.
+   */
+  consentBannerFindingsExcluded?: number;
 }

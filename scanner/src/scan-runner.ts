@@ -2,6 +2,8 @@ import { AxeBuilder } from "@axe-core/playwright";
 import {
   DEFAULT_CONFORMANCE_TARGET,
   WCAG22_RULES,
+  buildInitialCriterionResults,
+  mergeCriterionCoverage,
   type ConformanceStatus,
   type CriterionScanResult,
   type ScanIssue,
@@ -17,17 +19,34 @@ import {
   extractAxeContrastData,
   triageColorContrastFinding,
 } from "./contrast-triage.js";
+import {
+  dismissConsentBannerIfPresent,
+  elementInsideConsentBanner,
+  isCmpHelperIframeHtml,
+  isConsentBannerFinding,
+} from "./consent-banner.js";
 import { measureReflow, runCustomChecks } from "./custom-checks.js";
+import { findCoverageGaps } from "./checks/deep-audit-helpers.js";
+import { runInternalDeepPacks } from "./checks/deep-packs.js";
 import { dismissPleskInterstitialIfPresent } from "./plesk-bypass.js";
+import {
+  isDestroyedExecutionContextError,
+  settleMainFrame,
+  withDestroyedContextRetry,
+} from "./navigation-settle.js";
 import { createProgressLogger, type ScanProgressFn } from "./progress.js";
+import { sampleCdpAxNodesForStorage } from "./sr-preview.js";
 import {
   applyRepresentativeSampling,
   canonicalAuditUrl,
   discoverUrlsFromSitemaps,
+  highValuePageScore,
   isLikelyHtmlDocumentUrl,
   normalizePageUrl,
+  prioritizeHighValueUrls,
   sameOrigin,
   shouldRejectAuditUrl,
+  sitemapDiscoveryBudget,
 } from "./url-discovery.js";
 import { DEFAULT_VIEWPORTS, REFLOW_VIEWPORT } from "./viewports.js";
 
@@ -41,6 +60,8 @@ export interface ScanOptions {
   viewports?: ScanViewport[];
   /** Default false — per-element screenshots are slow and can feel “stuck”. Set true when you need evidence thumbnails. */
   captureScreenshots?: boolean;
+  /** Cap JPEG evidence captures per scan (sales/comprehensive). Default unlimited when screenshots on. */
+  maxScreenshotIssues?: number;
   maxDomChars?: number;
   /** Live status lines for streaming clients */
   onProgress?: ScanProgressFn;
@@ -76,8 +97,28 @@ export interface ScanOptions {
    * Default 1 (one product page, one event-style page, etc.).
    */
   crawlSamplePerDuplicatePattern?: number;
+  /**
+   * Cap nested sitemap index / child documents fetched during discovery.
+   * When omitted, scales down automatically for small `maxPages` (sales demo) budgets.
+   */
+  maxSitemapDocuments?: number;
+  /**
+   * Prefer home / about / contact / services-style URLs when filling the audit queue.
+   * Default true for crawls.
+   */
+  preferHighValuePages?: boolean;
+  /** Override post-navigation quiet settle (ms). Sales demo uses a lower value. */
+  settleQuietMs?: number;
+  /** Override post-navigation settle ceiling (ms). */
+  settleMaxMs?: number;
   /** Adds axe-core `best-practice` tag on top of WCAG tag sets. Default false. */
   axeIncludeBestPractice?: boolean;
+  /**
+   * Run heavy INTERNAL_DEEP packs: IBM + Lighthouse a11y engines, interaction states/re-scan,
+   * PDF bytes, contrast-over-images, media-deep, text-spacing, target-size, live regions,
+   * form-error ID, reading-order, mobile 375, coverage gaps. Keep false for sales QUICK.
+   */
+  deepAuditPacks?: boolean;
   /**
    * Emit four `manual_template` rows (Perceivable / Operable / Understandable / Robust) listing every WCAG 2.2
    * success criterion in `wcagConformanceScope`. Default true.
@@ -95,10 +136,11 @@ type AuditPageTuning = Pick<
   | "includeWcag22NewStubs"
   | "wcagConformanceScope"
   | "axeIncludeBestPractice"
+  | "deepAuditPacks"
 >;
 
 const DISCLAIMER =
-  "This tool assists WCAG 2.2 evaluation. Automated and assisted checks cannot prove full conformance. Complete processes, assisted review, manual verification, and documented exceptions are required before any conformance claim.";
+  "This tool assists WCAG 2.1/2.2 evaluation (A/AA automation focus). Automated and assisted checks cannot prove full conformance. Complete processes, assisted review, manual verification, and documented exceptions are required before any conformance claim.";
 
 function clampInt(n: number, lo: number, hi: number): number {
   if (!Number.isFinite(n)) return lo;
@@ -126,15 +168,7 @@ function levelForCriterion(id: string): WcagLevel {
 }
 
 function initialCriterionResults(): CriterionScanResult[] {
-  return WCAG22_RULES.filter((r) => r.level !== "removed").map((r) => ({
-    criterionId: r.id,
-    automationLevel: r.automationLevel,
-    status: "needs_review" as ConformanceStatus,
-    issues: [],
-    notes: r.humanJudgmentRequired
-      ? "Human judgment required per registry."
-      : "Confirm with Understanding WCAG 2.2.",
-  }));
+  return buildInitialCriterionResults();
 }
 
 function normalizeHeaders(raw?: Record<string, unknown>): Record<string, string> | undefined {
@@ -159,7 +193,30 @@ function navigationFailureHint(message: string): string {
   if (/timeout|timed out/.test(m)) {
     return " Try `domcontentloaded` or `commit` wait (defaults), increase `navigationTimeoutMs`, or reduce WAF sensitivity for the scanner.";
   }
+  if (/execution context was destroyed|most likely because of a navigation|target closed|frame was detached/i.test(m)) {
+    return " The page navigated again while checks ran (redirect, consent reload, SPA). The scanner retries once after settle; if this persists, try a longer settle or scan a stable URL.";
+  }
   return "";
+}
+
+function playwrightInterruptedIssue(pageUrl: string, msg: string): ScanIssue {
+  const hint = navigationFailureHint(msg);
+  return {
+    id: uuidv4(),
+    status: "fail",
+    source: "playwright",
+    pageUrl,
+    wcagCriterion: "4.1.2",
+    level: "A",
+    impact: "critical",
+    reproductionSteps: [`Open ${pageUrl}`, "Wait for consent/redirects to finish", "Re-run accessibility checks"],
+    expectedBehavior: "Page stays stable long enough for automated evaluation.",
+    actualBehavior: `Audit interrupted: ${msg}`,
+    recommendedFix:
+      "Stabilize client-side redirects and consent reloads before automated scans, or retry the URL." + hint,
+    autoFixAvailable: false,
+    humanReviewRequired: true,
+  };
 }
 
 async function collectNavigableSameOriginLinks(page: Page, origin: string): Promise<string[]> {
@@ -221,178 +278,253 @@ async function auditLoadedPage(
   reloadTimeoutMs: number,
   pleskBypass: boolean,
   pleskTrust: boolean,
-  tuning: AuditPageTuning
-): Promise<{ issues: ScanIssue[]; contrastFalsePositivesSuppressed: number }> {
+  tuning: AuditPageTuning,
+  screenshotBudget?: { taken: number; max: number }
+): Promise<{
+  issues: ScanIssue[];
+  contrastFalsePositivesSuppressed: number;
+  consentBannerFindingsExcluded: number;
+}> {
   const issues: ScanIssue[] = [];
   let contrastFalsePositivesSuppressed = 0;
+  let consentBannerFindingsExcluded = 0;
 
   for (const [vpIdx, vp] of viewports.entries()) {
     const contrastSuppressedBeforeVp = contrastFalsePositivesSuppressed;
-    log({
-      phase: "viewport",
-      message: `Viewport “${vp.name}” ${vp.width}×${vp.height} — resizing and reloading…`,
-      at: new Date().toISOString(),
-      detail: { viewport: vp.name, page: page.url() },
-    });
-    await page.setViewportSize({ width: vp.width, height: vp.height });
-    await page
-      .reload({ waitUntil: navWait, timeout: reloadTimeoutMs })
-      .catch(() => {
-        log({
-          phase: "viewport",
-          message: `Reload timed out or failed at ${vp.name}; continuing with current DOM.`,
-          at: new Date().toISOString(),
-        });
+    await withDestroyedContextRetry(page, log, `Viewport “${vp.name}” audit`, async () => {
+      log({
+        phase: "viewport",
+        message: `Viewport “${vp.name}” ${vp.width}×${vp.height} — resizing and reloading…`,
+        at: new Date().toISOString(),
+        detail: { viewport: vp.name, page: page.url() },
       });
-    await dismissPleskInterstitialIfPresent(page, log, {
-      enabled: pleskBypass,
-      trustCheckbox: pleskTrust,
-    });
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await page
+        .reload({ waitUntil: navWait, timeout: reloadTimeoutMs })
+        .catch(() => {
+          log({
+            phase: "viewport",
+            message: `Reload timed out or failed at ${vp.name}; continuing with current DOM.`,
+            at: new Date().toISOString(),
+          });
+        });
+      await settleMainFrame(page, { quietMs: 600, maxMs: 8_000, waitUntil: navWait });
+      await dismissPleskInterstitialIfPresent(page, log, {
+        enabled: pleskBypass,
+        trustCheckbox: pleskTrust,
+      });
+      await dismissConsentBannerIfPresent(page, log);
+      await settleMainFrame(page, { quietMs: 500, maxMs: 5_000, waitUntil: navWait });
 
-    log({
-      phase: "axe",
-      message: `Running axe-core (WCAG 2.x tags) on ${vp.name}…`,
-      at: new Date().toISOString(),
-    });
-    const axeTags = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
-    if (tuning.axeIncludeBestPractice === true) {
-      axeTags.push("best-practice");
-    }
-    const axe = await new AxeBuilder({ page }).withTags(axeTags).analyze();
+      log({
+        phase: "axe",
+        message: `Running axe-core (WCAG 2.x tags) on ${vp.name}…`,
+        at: new Date().toISOString(),
+      });
+      const axeTags = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
+      if (tuning.wcagConformanceScope === "A+AA+AAA") {
+        axeTags.push("wcag2aaa", "wcag21aaa", "wcag22aaa");
+      }
+      if (tuning.axeIncludeBestPractice === true) {
+        axeTags.push("best-practice");
+      }
+      const axe = await new AxeBuilder({ page }).withTags(axeTags).analyze();
 
-    log({
-      phase: "axe",
-      message: `axe finished for ${vp.name}: ${axe.violations.length} rule(s) with violations, ${axe.incomplete?.length ?? 0} incomplete (needs review).`,
-      at: new Date().toISOString(),
-      detail: { violations: axe.violations.length, incomplete: axe.incomplete?.length ?? 0 },
-    });
+      log({
+        phase: "axe",
+        message: `axe finished for ${vp.name}: ${axe.violations.length} rule(s) with violations, ${axe.incomplete?.length ?? 0} incomplete (needs review).`,
+        at: new Date().toISOString(),
+        detail: { violations: axe.violations.length, incomplete: axe.incomplete?.length ?? 0 },
+      });
 
-    for (const v of axe.violations) {
-      for (const node of v.nodes) {
-        const wcag = mapAxeRuleToWcag(v.id) ?? "4.1.2";
-        const selector = node.target.join(" >> ");
-        let screenshotBase64: string | undefined;
-        if (wantScreenshots && node.target.length) {
-          try {
-            const el = page.locator(selector);
-            if ((await el.count()) > 0) {
-              screenshotBase64 = (await el.first().screenshot({ type: "jpeg", quality: 60 })).toString(
-                "base64"
-              );
+      for (const v of axe.violations) {
+        for (const node of v.nodes) {
+          const wcag = mapAxeRuleToWcag(v.id) ?? "4.1.2";
+          const selector = node.target.join(" >> ");
+          let screenshotBase64: string | undefined;
+          const canShot =
+            wantScreenshots &&
+            node.target.length &&
+            (!screenshotBudget || screenshotBudget.taken < screenshotBudget.max);
+          if (canShot) {
+            try {
+              const el = page.locator(selector);
+              if ((await el.count()) > 0) {
+                screenshotBase64 = (await el.first().screenshot({ type: "jpeg", quality: 60 })).toString(
+                  "base64"
+                );
+                if (screenshotBudget && screenshotBase64) screenshotBudget.taken += 1;
+              }
+            } catch {
+              /* optional */
             }
-          } catch {
-            /* optional */
           }
-        }
 
-        const isContrastRule =
-          v.id === "color-contrast" || v.id === "color-contrast-enhanced";
-        let status: ScanIssue["status"] = "fail";
-        let actualBehavior = `${v.help} (${v.description})`;
-        let recommendedFix = v.helpUrl ? `See ${v.helpUrl}` : "Remediate per Understanding WCAG 2.2.";
+          const isContrastRule =
+            v.id === "color-contrast" || v.id === "color-contrast-enhanced";
+          let status: ScanIssue["status"] = "fail";
+          let actualBehavior = `${v.help} (${v.description})`;
+          let recommendedFix = v.helpUrl ? `See ${v.helpUrl}` : "Remediate per Understanding WCAG 2.2.";
 
-        if (isContrastRule && selector) {
-          const axeSample = extractAxeContrastData(node);
-          const triage = await triageColorContrastFinding(page, selector, v.id, axeSample);
-          if (triage.likelyFalsePositive) {
-            contrastFalsePositivesSuppressed += 1;
+          if (isContrastRule && selector) {
+            const axeSample = extractAxeContrastData(node);
+            const triage = await triageColorContrastFinding(page, selector, v.id, axeSample);
+            if (triage.likelyFalsePositive) {
+              contrastFalsePositivesSuppressed += 1;
+              continue;
+            }
+            actualBehavior = `${actualBehavior} ${triage.note}`;
+            if (!triage.recheck?.passesAa) {
+              recommendedFix =
+                (v.helpUrl ? `See ${v.helpUrl}. ` : "") +
+                "Confirm foreground/background colors and states (hover/focus) meet 4.5:1 (3:1 for large text).";
+            }
+          }
+
+          const axeSnippet = node.html?.slice(0, 800);
+          const consentHit =
+            isConsentBannerFinding({
+              selector,
+              elementHtmlSnippet: axeSnippet,
+              actualBehavior,
+              axeRuleId: v.id,
+            }) ||
+            (selector ? await elementInsideConsentBanner(page, selector) : false);
+          if (consentHit) {
+            consentBannerFindingsExcluded += 1;
             continue;
           }
-          actualBehavior = `${actualBehavior} ${triage.note}`;
-          if (!triage.recheck?.passesAa) {
-            recommendedFix =
-              (v.helpUrl ? `See ${v.helpUrl}. ` : "") +
-              "Confirm foreground/background colors and states (hover/focus) meet 4.5:1 (3:1 for large text).";
+
+          issues.push({
+            id: uuidv4(),
+            status,
+            source: "axe",
+            pageUrl: page.url(),
+            viewport: vp.name,
+            wcagCriterion: wcag,
+            level: levelForCriterion(wcag),
+            impact: axeImpact(v.impact),
+            selector,
+            elementHtmlSnippet: axeSnippet,
+            screenshotBase64,
+            reproductionSteps: [
+              `Open ${page.url()} at ${vp.name} (${vp.width}x${vp.height}).`,
+              `Locate: ${selector}`,
+            ],
+            expectedBehavior: "Component meets the mapped WCAG success criterion.",
+            actualBehavior,
+            recommendedFix,
+            autoFixAvailable: false,
+            humanReviewRequired: true,
+            axeRuleId: v.id,
+          });
+        }
+      }
+
+      const suppressedThisViewport =
+        contrastFalsePositivesSuppressed - contrastSuppressedBeforeVp;
+      if (suppressedThisViewport > 0) {
+        log({
+          phase: "axe",
+          message: `${vp.name}: suppressed ${suppressedThisViewport} axe contrast flag(s) — re-check at painted pixels passed WCAG AA.`,
+          at: new Date().toISOString(),
+        });
+      }
+
+      log({
+        phase: "custom",
+        message: `Running custom WCAG heuristics on ${vp.name}…`,
+        at: new Date().toISOString(),
+      });
+      const customs = await runCustomChecks(page, {
+        includeWcagPrincipleChecklists: tuning.includeWcagPrincipleChecklists,
+        includeWcag22NewStubs: tuning.includeWcag22NewStubs,
+        wcagConformanceScope: tuning.wcagConformanceScope,
+        emitRegistryStubs: vpIdx === 0,
+      });
+      log({
+        phase: "custom",
+        message: `Custom checks on ${vp.name}: ${customs.length} finding(s).`,
+        at: new Date().toISOString(),
+      });
+
+      // Heavy packs once per page (first viewport only) — keep QUICK lean
+      let deepFindings: Awaited<ReturnType<typeof runInternalDeepPacks>> = [];
+      if (tuning.deepAuditPacks === true && vpIdx === 0) {
+        log({
+          phase: "custom",
+          message: `Running INTERNAL_DEEP packs (IBM, Lighthouse, Alfa, HTMLCS, a11y-tree, interaction, PDF, contrast, media, spacing, mobile…)…`,
+          at: new Date().toISOString(),
+        });
+        deepFindings = await runInternalDeepPacks(page, (message, detail) => {
+          log({
+            phase: "custom",
+            message,
+            at: new Date().toISOString(),
+            detail,
+          });
+        });
+        log({
+          phase: "custom",
+          message: `INTERNAL_DEEP packs: ${deepFindings.length} finding(s).`,
+          at: new Date().toISOString(),
+        });
+      }
+
+      for (const c of [...customs, ...deepFindings]) {
+        const scanSource = c.scanSource ?? "custom";
+        const status = c.issueStatus ?? (scanSource === "manual_template" ? "needs_review" : "warning");
+        const defaultSteps =
+          scanSource === "manual_template"
+            ? [`Open ${page.url()} at ${vp.name} (${vp.width}×${vp.height}).`, "Complete the verification steps for this success criterion."]
+            : [`Render ${page.url()}`, "Review flagged selector in accessibility tree and visually."];
+        const lead = `Open ${page.url()} at ${vp.name} (${vp.width}×${vp.height}).`;
+        let repro = c.reproductionSteps?.length ? [...c.reproductionSteps] : defaultSteps;
+        if (scanSource === "manual_template" && repro.length && !repro.some((s) => s.includes(page.url()))) {
+          repro = [lead, ...repro];
+        }
+        if (scanSource !== "manual_template") {
+          const consentHit =
+            isConsentBannerFinding({
+              selector: c.selector,
+              elementHtmlSnippet: c.html,
+              actualBehavior: c.description,
+              customRuleId: c.ruleId,
+            }) ||
+            isCmpHelperIframeHtml(c.html ?? "") ||
+            (c.selector ? await elementInsideConsentBanner(page, c.selector) : false);
+          if (consentHit) {
+            consentBannerFindingsExcluded += 1;
+            continue;
           }
         }
-
         issues.push({
           id: uuidv4(),
           status,
-          source: "axe",
+          source: scanSource,
           pageUrl: page.url(),
           viewport: vp.name,
-          wcagCriterion: wcag,
-          level: levelForCriterion(wcag),
-          impact: axeImpact(v.impact),
-          selector,
-          elementHtmlSnippet: node.html?.slice(0, 800),
-          screenshotBase64,
-          reproductionSteps: [
-            `Open ${page.url()} at ${vp.name} (${vp.width}x${vp.height}).`,
-            `Locate: ${selector}`,
-          ],
-          expectedBehavior: "Component meets the mapped WCAG success criterion.",
-          actualBehavior,
-          recommendedFix,
+          wcagCriterion: c.wcag,
+          level: levelForCriterion(c.wcag),
+          impact: c.severity,
+          selector: c.selector,
+          elementHtmlSnippet: c.html,
+          reproductionSteps: repro,
+          expectedBehavior: "Criterion satisfied for this content pattern.",
+          actualBehavior: c.description,
+          recommendedFix:
+            scanSource === "manual_template"
+              ? "Document evidence per Understanding WCAG 2.2; treat as conformance gap until verified."
+              : c.thirdParty
+                ? "Third-party embed was not audited in-process; obtain vendor accessibility evidence and test with AT."
+                : "Validate with manual test procedure; false positives are possible.",
           autoFixAvailable: false,
           humanReviewRequired: true,
-          axeRuleId: v.id,
+          thirdParty: c.thirdParty === true ? true : undefined,
+          customRuleId: c.ruleId,
         });
       }
-    }
-
-    const suppressedThisViewport =
-      contrastFalsePositivesSuppressed - contrastSuppressedBeforeVp;
-    if (suppressedThisViewport > 0) {
-      log({
-        phase: "axe",
-        message: `${vp.name}: suppressed ${suppressedThisViewport} axe contrast flag(s) — re-check at painted pixels passed WCAG AA.`,
-        at: new Date().toISOString(),
-      });
-    }
-
-    log({
-      phase: "custom",
-      message: `Running custom WCAG heuristics on ${vp.name}…`,
-      at: new Date().toISOString(),
     });
-    const customs = await runCustomChecks(page, {
-      includeWcagPrincipleChecklists: tuning.includeWcagPrincipleChecklists,
-      includeWcag22NewStubs: tuning.includeWcag22NewStubs,
-      wcagConformanceScope: tuning.wcagConformanceScope,
-      emitRegistryStubs: vpIdx === 0,
-    });
-    log({
-      phase: "custom",
-      message: `Custom checks on ${vp.name}: ${customs.length} finding(s).`,
-      at: new Date().toISOString(),
-    });
-    for (const c of customs) {
-      const scanSource = c.scanSource ?? "custom";
-      const status = c.issueStatus ?? (scanSource === "manual_template" ? "needs_review" : "warning");
-      const defaultSteps =
-        scanSource === "manual_template"
-          ? [`Open ${page.url()} at ${vp.name} (${vp.width}×${vp.height}).`, "Complete the verification steps for this success criterion."]
-          : [`Render ${page.url()}`, "Review flagged selector in accessibility tree and visually."];
-      const lead = `Open ${page.url()} at ${vp.name} (${vp.width}×${vp.height}).`;
-      let repro = c.reproductionSteps?.length ? [...c.reproductionSteps] : defaultSteps;
-      if (scanSource === "manual_template" && repro.length && !repro.some((s) => s.includes(page.url()))) {
-        repro = [lead, ...repro];
-      }
-      issues.push({
-        id: uuidv4(),
-        status,
-        source: scanSource,
-        pageUrl: page.url(),
-        viewport: vp.name,
-        wcagCriterion: c.wcag,
-        level: levelForCriterion(c.wcag),
-        impact: c.severity,
-        selector: c.selector,
-        elementHtmlSnippet: c.html,
-        reproductionSteps: repro,
-        expectedBehavior: "Criterion satisfied for this content pattern.",
-        actualBehavior: c.description,
-        recommendedFix:
-          scanSource === "manual_template"
-            ? "Document evidence per Understanding WCAG 2.2; treat as conformance gap until verified."
-            : "Validate with manual test procedure; false positives are possible.",
-        autoFixAvailable: false,
-        humanReviewRequired: true,
-        customRuleId: c.ruleId,
-      });
-    }
   }
 
   log({
@@ -400,13 +532,18 @@ async function auditLoadedPage(
     message: `Reflow pass at ${REFLOW_VIEWPORT.width}px width…`,
     at: new Date().toISOString(),
   });
-  await page.setViewportSize({ width: REFLOW_VIEWPORT.width, height: REFLOW_VIEWPORT.height });
-  await page.reload({ waitUntil: navWait, timeout: reloadTimeoutMs }).catch(() => {});
-  await dismissPleskInterstitialIfPresent(page, log, {
-    enabled: pleskBypass,
-    trustCheckbox: pleskTrust,
+  const reflow = await withDestroyedContextRetry(page, log, "Reflow measurement", async () => {
+    await page.setViewportSize({ width: REFLOW_VIEWPORT.width, height: REFLOW_VIEWPORT.height });
+    await page.reload({ waitUntil: navWait, timeout: reloadTimeoutMs }).catch(() => {});
+    await settleMainFrame(page, { quietMs: 600, maxMs: 8_000, waitUntil: navWait });
+    await dismissPleskInterstitialIfPresent(page, log, {
+      enabled: pleskBypass,
+      trustCheckbox: pleskTrust,
+    });
+    await dismissConsentBannerIfPresent(page, log);
+    await settleMainFrame(page, { quietMs: 500, maxMs: 5_000, waitUntil: navWait });
+    return measureReflow(page);
   });
-  const reflow = await measureReflow(page);
   log({
     phase: "reflow",
     message: `Reflow measurement done (horizontal overflow ≈ ${reflow.horizontalOverflowCssPx}px).`,
@@ -435,44 +572,70 @@ async function auditLoadedPage(
     });
   }
 
-  return { issues, contrastFalsePositivesSuppressed };
+  if (consentBannerFindingsExcluded > 0) {
+    log({
+      phase: "custom",
+      message: `Excluded ${consentBannerFindingsExcluded} consent-management / cookie-banner finding(s) from automated results (out of scope for scoring).`,
+      at: new Date().toISOString(),
+    });
+  }
+
+  return { issues, contrastFalsePositivesSuppressed, consentBannerFindingsExcluded };
 }
 
-async function capturePageEvidence(page: Page, maxDom: number): Promise<{
+async function capturePageEvidence(
+  page: Page,
+  maxDom: number,
+  log?: ScanProgressFn
+): Promise<{
   accessibilityTreePreview?: string;
   domSnapshotPreview: string;
   snapshotsTruncated: boolean;
   networkRows: { url: string; resourceType: string; thirdParty: boolean }[];
 }> {
-  let accessibilityTreePreview: string | undefined;
-  try {
-    const client = await page.context().newCDPSession(page);
-    const tree = (await client.send("Accessibility.getFullAXTree", {})) as {
-      nodes?: unknown[];
+  const run = async () => {
+    let accessibilityTreePreview: string | undefined;
+    try {
+      const client = await page.context().newCDPSession(page);
+      try {
+        await client.send("Accessibility.enable").catch(() => {});
+        const tree = (await client.send("Accessibility.getFullAXTree", {})) as {
+          nodes?: unknown[];
+        };
+        // Connected sample (includes ignored bridges) — blind slice orphans childIds.
+        const sampled = sampleCdpAxNodesForStorage(tree.nodes ?? [], 2000);
+        accessibilityTreePreview = JSON.stringify(sampled).slice(0, 200_000);
+      } finally {
+        await client.detach().catch(() => {});
+      }
+    } catch {
+      accessibilityTreePreview = undefined;
+    }
+
+    const domSnapshotPreview = (await page.content()).slice(0, maxDom);
+
+    const resourceRows = await page.evaluate(() => {
+      const entries = performance.getEntriesByType("resource") as PerformanceResourceTiming[];
+      return entries.slice(0, 400).map((e) => ({
+        url: e.name,
+        resourceType: e.initiatorType || "other",
+        thirdParty: false,
+      }));
+    });
+
+    return {
+      accessibilityTreePreview,
+      domSnapshotPreview,
+      snapshotsTruncated: domSnapshotPreview.length >= maxDom,
+      networkRows: resourceRows,
     };
-    await client.detach().catch(() => {});
-    accessibilityTreePreview = JSON.stringify(tree.nodes?.slice(0, 400) ?? []).slice(0, 50_000);
-  } catch {
-    accessibilityTreePreview = undefined;
-  }
-
-  const domSnapshotPreview = (await page.content()).slice(0, maxDom);
-
-  const resourceRows = await page.evaluate(() => {
-    const entries = performance.getEntriesByType("resource") as PerformanceResourceTiming[];
-    return entries.slice(0, 400).map((e) => ({
-      url: e.name,
-      resourceType: e.initiatorType || "other",
-      thirdParty: false,
-    }));
-  });
-
-  return {
-    accessibilityTreePreview,
-    domSnapshotPreview,
-    snapshotsTruncated: domSnapshotPreview.length >= maxDom,
-    networkRows: resourceRows,
   };
+
+  if (!log) return run();
+  return withDestroyedContextRetry(page, log, "Evidence capture", async () => {
+    await settleMainFrame(page, { quietMs: 400, maxMs: 4_000 });
+    return run();
+  });
 }
 
 async function runScanSinglePage(browser: Browser, opts: ScanOptions): Promise<ScanReport> {
@@ -483,6 +646,12 @@ async function runScanSinglePage(browser: Browser, opts: ScanOptions): Promise<S
   const consoleErrors: { message: string; type?: string }[] = [];
   const log = createProgressLogger(opts.onProgress);
   const wantScreenshots = opts.captureScreenshots === true;
+  const screenshotBudget =
+    wantScreenshots && typeof opts.maxScreenshotIssues === "number" && opts.maxScreenshotIssues > 0
+      ? { taken: 0, max: Math.min(200, Math.floor(opts.maxScreenshotIssues)) }
+      : wantScreenshots
+        ? { taken: 0, max: 80 }
+        : undefined;
 
   const navWait = opts.navigationWaitUntil ?? DEFAULT_NAV_WAIT;
   const navTimeoutMs = opts.navigationTimeoutMs ?? DEFAULT_NAV_TIMEOUT_MS;
@@ -502,6 +671,7 @@ async function runScanSinglePage(browser: Browser, opts: ScanOptions): Promise<S
       navWait,
       navTimeoutMs,
       screenshots: wantScreenshots,
+      screenshotCap: screenshotBudget?.max,
       hasExtraHeaders: Boolean(extraHeaders),
       userAgentOverride: Boolean(userAgent),
       crawlSite: false,
@@ -537,6 +707,7 @@ async function runScanSinglePage(browser: Browser, opts: ScanOptions): Promise<S
 
   try {
     await page.goto(opts.url, { waitUntil: navWait, timeout: navTimeoutMs });
+    await settleMainFrame(page, { quietMs: 700, maxMs: 10_000, waitUntil: navWait });
     log({
       phase: "navigate",
       message: `Document loaded: ${page.url()}`,
@@ -547,6 +718,8 @@ async function runScanSinglePage(browser: Browser, opts: ScanOptions): Promise<S
       enabled: pleskBypass,
       trustCheckbox: pleskTrust,
     });
+    await dismissConsentBannerIfPresent(page, log);
+    await settleMainFrame(page, { quietMs: 500, maxMs: 6_000, waitUntil: navWait });
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     const hint = navigationFailureHint(msg);
@@ -587,24 +760,41 @@ async function runScanSinglePage(browser: Browser, opts: ScanOptions): Promise<S
 
   const pageOrigin = new URL(page.url()).origin;
 
-  const audit = await auditLoadedPage(
-    page,
-    log,
-    viewports,
-    wantScreenshots,
-    navWait,
-    reloadTimeoutMs,
-    pleskBypass,
-    pleskTrust,
-    {
-      axeIncludeBestPractice: opts.axeIncludeBestPractice,
-      includeWcagPrincipleChecklists: opts.includeWcagPrincipleChecklists,
-      includeWcag22NewStubs: opts.includeWcag22NewStubs,
-      wcagConformanceScope: opts.wcagConformanceScope,
+  let contrastFalsePositivesSuppressed = 0;
+  let consentBannerFindingsExcluded = 0;
+  try {
+    const audit = await withDestroyedContextRetry(page, log, "Page audit", () =>
+      auditLoadedPage(
+        page,
+        log,
+        viewports,
+        wantScreenshots,
+        navWait,
+        reloadTimeoutMs,
+        pleskBypass,
+        pleskTrust,
+        {
+          axeIncludeBestPractice: opts.axeIncludeBestPractice,
+          deepAuditPacks: opts.deepAuditPacks,
+          includeWcagPrincipleChecklists: opts.includeWcagPrincipleChecklists,
+          includeWcag22NewStubs: opts.includeWcag22NewStubs,
+          wcagConformanceScope: opts.wcagConformanceScope,
+        },
+        screenshotBudget
+      )
+    );
+    issues.push(...audit.issues);
+    contrastFalsePositivesSuppressed = audit.contrastFalsePositivesSuppressed;
+    consentBannerFindingsExcluded = audit.consentBannerFindingsExcluded;
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (isDestroyedExecutionContextError(e)) {
+      issues.push(playwrightInterruptedIssue(page.url() || opts.url, msg));
+      log({ phase: "error", message: `Audit interrupted after retry: ${msg}`, at: new Date().toISOString() });
+    } else {
+      throw e;
     }
-  );
-  issues.push(...audit.issues);
-  const contrastFalsePositivesSuppressed = audit.contrastFalsePositivesSuppressed;
+  }
 
   log({
     phase: "evidence",
@@ -612,7 +802,20 @@ async function runScanSinglePage(browser: Browser, opts: ScanOptions): Promise<S
     at: new Date().toISOString(),
   });
 
-  const ev = await capturePageEvidence(page, maxDom);
+  const ev = await capturePageEvidence(page, maxDom, log).catch(async (e) => {
+    const msg = e instanceof Error ? e.message : String(e);
+    log({
+      phase: "evidence",
+      message: `Evidence capture skipped after navigation: ${msg}`,
+      at: new Date().toISOString(),
+    });
+    return {
+      accessibilityTreePreview: undefined,
+      domSnapshotPreview: "",
+      snapshotsTruncated: false,
+      networkRows: [] as { url: string; resourceType: string; thirdParty: boolean }[],
+    };
+  });
   const thirdPartyMarked = dedupeNetwork(ev.networkRows).map((n) => ({
     ...n,
     thirdParty: !n.url.startsWith(pageOrigin),
@@ -649,6 +852,8 @@ async function runScanSinglePage(browser: Browser, opts: ScanOptions): Promise<S
     disclaimer: DISCLAIMER,
     contrastFalsePositivesSuppressed:
       contrastFalsePositivesSuppressed > 0 ? contrastFalsePositivesSuppressed : undefined,
+    consentBannerFindingsExcluded:
+      consentBannerFindingsExcluded > 0 ? consentBannerFindingsExcluded : undefined,
   };
 }
 
@@ -658,13 +863,37 @@ async function runSiteCrawlScan(browser: Browser, opts: ScanOptions): Promise<Sc
   const viewports = opts.viewports?.length ? opts.viewports : DEFAULT_VIEWPORTS;
   const allIssues: ScanIssue[] = [];
   let totalContrastSuppressed = 0;
+  let totalConsentExcluded = 0;
   const consoleErrors: { message: string; type?: string }[] = [];
   const log = createProgressLogger(opts.onProgress);
   const wantScreenshots = opts.captureScreenshots === true;
+  const screenshotBudget =
+    wantScreenshots && typeof opts.maxScreenshotIssues === "number" && opts.maxScreenshotIssues > 0
+      ? { taken: 0, max: Math.min(200, Math.floor(opts.maxScreenshotIssues)) }
+      : wantScreenshots
+        ? { taken: 0, max: 80 }
+        : undefined;
   const maxPages = clampInt(opts.maxPages ?? 150, 1, 500);
-  const maxQueue = Math.min(5000, Math.max(maxPages * 30, 400));
+  const budget = sitemapDiscoveryBudget(maxPages);
+  const maxQueue = budget.maxQueue;
+  const maxSitemapDocuments = clampInt(
+    opts.maxSitemapDocuments ?? budget.maxSitemapDocuments,
+    1,
+    200
+  );
   const followInPageLinks = opts.followInPageLinks === true;
   const samplePerPattern = clampInt(opts.crawlSamplePerDuplicatePattern ?? 1, 1, 20);
+  const preferHighValue = opts.preferHighValuePages !== false;
+  const settleQuietMs = clampInt(
+    opts.settleQuietMs ?? (maxPages <= 5 ? 350 : 700),
+    100,
+    5_000
+  );
+  const settleMaxMs = clampInt(
+    opts.settleMaxMs ?? (maxPages <= 5 ? 5_000 : 10_000),
+    500,
+    60_000
+  );
 
   const navWait = opts.navigationWaitUntil ?? DEFAULT_NAV_WAIT;
   const navTimeoutMs = opts.navigationTimeoutMs ?? DEFAULT_NAV_TIMEOUT_MS;
@@ -739,14 +968,14 @@ async function runSiteCrawlScan(browser: Browser, opts: ScanOptions): Promise<Sc
 
   log({
     phase: "crawl",
-    message: "Discovering URLs from robots.txt and sitemaps (same origin)…",
+    message: `Discovering URLs from robots.txt and sitemaps (same origin; up to ${maxSitemapDocuments} sitemap doc(s), audit cap ${maxPages})…`,
     at: new Date().toISOString(),
   });
 
   const sm = await discoverUrlsFromSitemaps({
     seedUrl: seedNorm,
-    maxPageUrls: maxQueue,
-    maxSitemapDocuments: 120,
+    maxPageUrls: Math.min(maxQueue, budget.maxPageUrls),
+    maxSitemapDocuments,
     requestHeaders: extraHeaders,
     userAgent,
   });
@@ -761,20 +990,30 @@ async function runSiteCrawlScan(browser: Browser, opts: ScanOptions): Promise<Sc
     },
   });
 
-  const sampled = applyRepresentativeSampling(sm.pageUrls, { perDuplicatePattern: samplePerPattern });
+  let sampled = applyRepresentativeSampling(sm.pageUrls, { perDuplicatePattern: samplePerPattern });
+  if (preferHighValue) {
+    sampled = prioritizeHighValueUrls(sampled, seedNorm);
+  }
+  // Stop discovery expansion once we have enough candidates for the audit budget.
+  if (sampled.length > maxPages * 2) {
+    sampled = sampled.slice(0, Math.max(maxPages * 2, maxPages));
+  }
 
   log({
     phase: "crawl",
-    message: `Representative sampling: ${sampled.length} URL(s) queued (cap ${samplePerPattern} per product/event/blog-style pattern). In-page link following: ${followInPageLinks ? "on" : "off"}.`,
+    message: `Representative sampling: ${sampled.length} URL(s) queued for up to ${maxPages} page audit(s) (cap ${samplePerPattern} per product/event/blog-style pattern). In-page link following: ${followInPageLinks ? "on" : "off"}.`,
     at: new Date().toISOString(),
     detail: {
       urlsAfterSampling: sampled.length,
       followInPageLinks,
+      maxPages,
     },
   });
 
   const queue: string[] = [];
   const scheduled = new Set<string>();
+  /** Same-origin links observed in-page / nav (for INTERNAL_DEEP coverage gaps). */
+  const discoveredNavLinks = new Set<string>();
 
   const schedule = (raw: string) => {
     let c = canonicalAuditUrl(raw);
@@ -784,15 +1023,19 @@ async function runSiteCrawlScan(browser: Browser, opts: ScanOptions): Promise<Sc
     }
     if (!c || !sameOrigin(c, seedNorm) || !isLikelyHtmlDocumentUrl(c)) return;
     if (scheduled.size >= maxQueue) return;
+    // Without in-page expansion, keep a small spare queue for nav failures — then stop.
+    if (!followInPageLinks && scheduled.size >= Math.min(maxQueue, Math.max(maxPages * 2, maxPages + 2))) {
+      return;
+    }
     if (scheduled.has(c)) return;
     scheduled.add(c);
     queue.push(c);
   };
 
+  // Always audit the seed first when present.
+  schedule(seedNorm);
   if (sampled.length) {
     for (const u of sampled) schedule(u);
-  } else {
-    schedule(seedNorm);
   }
 
   const context = await browser.newContext({
@@ -827,16 +1070,23 @@ async function runSiteCrawlScan(browser: Browser, opts: ScanOptions): Promise<Sc
 
     log({
       phase: "navigate",
-      message: `Loading (${finished.size + 1}/${maxPages} max) ${targetNorm}…`,
+      message: `Scanning page ${finished.size + 1} of ${maxPages}: ${targetNorm}`,
       at: new Date().toISOString(),
-      detail: { queueLeft: queue.length },
+      detail: { queueLeft: queue.length, pageIndex: finished.size + 1, maxPages },
     });
 
     try {
       await page.goto(targetNorm, { waitUntil: navWait, timeout: navTimeoutMs });
+      await settleMainFrame(page, { quietMs: settleQuietMs, maxMs: settleMaxMs, waitUntil: navWait });
       await dismissPleskInterstitialIfPresent(page, log, {
         enabled: pleskBypass,
         trustCheckbox: pleskTrust,
+      });
+      await dismissConsentBannerIfPresent(page, log);
+      await settleMainFrame(page, {
+        quietMs: Math.min(settleQuietMs, 500),
+        maxMs: Math.min(settleMaxMs, maxPages <= 5 ? 4_000 : 6_000),
+        waitUntil: navWait,
       });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -862,7 +1112,9 @@ async function runSiteCrawlScan(browser: Browser, opts: ScanOptions): Promise<Sc
       continue;
     }
 
-    const landed = normalizePageUrl(page.url());
+    const landed =
+      canonicalAuditUrl(page.url()) ||
+      normalizePageUrl(page.url());
     if (!landed || !sameOrigin(landed, seedNorm)) {
       log({
         phase: "crawl",
@@ -883,45 +1135,127 @@ async function runSiteCrawlScan(browser: Browser, opts: ScanOptions): Promise<Sc
       at: new Date().toISOString(),
     });
 
-    const slice = await auditLoadedPage(
-      page,
-      log,
-      viewports,
-      wantScreenshots,
-      navWait,
-      reloadTimeoutMs,
-      pleskBypass,
-      pleskTrust,
-      {
-        axeIncludeBestPractice: opts.axeIncludeBestPractice,
-        includeWcagPrincipleChecklists: opts.includeWcagPrincipleChecklists,
-        includeWcag22NewStubs: opts.includeWcag22NewStubs,
-        wcagConformanceScope: opts.wcagConformanceScope,
+    try {
+      const slice = await withDestroyedContextRetry(page, log, `Audit ${landed}`, () =>
+        auditLoadedPage(
+          page,
+          log,
+          viewports,
+          wantScreenshots,
+          navWait,
+          reloadTimeoutMs,
+          pleskBypass,
+          pleskTrust,
+          {
+            axeIncludeBestPractice: opts.axeIncludeBestPractice,
+            deepAuditPacks: opts.deepAuditPacks,
+            includeWcagPrincipleChecklists: opts.includeWcagPrincipleChecklists,
+            includeWcag22NewStubs: opts.includeWcag22NewStubs,
+            wcagConformanceScope: opts.wcagConformanceScope,
+          },
+          screenshotBudget
+        )
+      );
+      allIssues.push(...slice.issues);
+      totalContrastSuppressed += slice.contrastFalsePositivesSuppressed;
+      totalConsentExcluded += slice.consentBannerFindingsExcluded;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (isDestroyedExecutionContextError(e)) {
+        allIssues.push(playwrightInterruptedIssue(landed, msg));
+        log({
+          phase: "error",
+          message: `Audit interrupted for ${landed} after retry — continuing crawl: ${msg}`,
+          at: new Date().toISOString(),
+        });
+        finished.add(landed);
+        continue;
       }
-    );
-    allIssues.push(...slice.issues);
-    totalContrastSuppressed += slice.contrastFalsePositivesSuppressed;
+      throw e;
+    }
 
-    const resourceRows = await page.evaluate(() => {
-      const entries = performance.getEntriesByType("resource") as PerformanceResourceTiming[];
-      return entries.slice(0, 400).map((e) => ({
-        url: e.name,
-        resourceType: e.initiatorType || "other",
-        thirdParty: false,
-      }));
-    });
-    for (const r of dedupeNetwork(resourceRows)) {
-      if (netSeen.has(r.url)) continue;
-      netSeen.add(r.url);
-      allNetwork.push({
-        ...r,
-        thirdParty: !r.url.startsWith(originStr),
+    try {
+      const resourceRows = await withDestroyedContextRetry(page, log, `Network sample ${landed}`, async () => {
+        await settleMainFrame(page, { quietMs: 300, maxMs: 3_000 });
+        return page.evaluate(() => {
+          const entries = performance.getEntriesByType("resource") as PerformanceResourceTiming[];
+          return entries.slice(0, 400).map((e) => ({
+            url: e.name,
+            resourceType: e.initiatorType || "other",
+            thirdParty: false,
+          }));
+        });
+      });
+      for (const r of dedupeNetwork(resourceRows)) {
+        if (netSeen.has(r.url)) continue;
+        netSeen.add(r.url);
+        allNetwork.push({
+          ...r,
+          thirdParty: !r.url.startsWith(originStr),
+        });
+      }
+    } catch (e) {
+      log({
+        phase: "crawl",
+        message: `Network sample skipped for ${landed}: ${e instanceof Error ? e.message : String(e)}`,
+        at: new Date().toISOString(),
       });
     }
 
-    if (followInPageLinks) {
-      for (const link of await collectNavigableSameOriginLinks(page, originStr)) {
-        schedule(link);
+    if (followInPageLinks || opts.deepAuditPacks === true) {
+      try {
+        const links = await withDestroyedContextRetry(page, log, `Link discovery ${landed}`, () =>
+          collectNavigableSameOriginLinks(page, originStr)
+        );
+        for (const link of links) {
+          discoveredNavLinks.add(link);
+          if (followInPageLinks) schedule(link);
+        }
+        // Prefer header/nav/footer anchors as coverage-gap candidates
+        const navOnly = await page
+          .evaluate((org: string) => {
+            const out: string[] = [];
+            const seen = new Set<string>();
+            let originUrl: string;
+            try {
+              originUrl = new URL(org).origin;
+            } catch {
+              return out;
+            }
+            const roots = document.querySelectorAll(
+              "nav, header, footer, [role='navigation'], [role='banner'], [role='contentinfo']"
+            );
+            for (const root of Array.from(roots)) {
+              for (const a of Array.from(root.querySelectorAll("a[href]"))) {
+                const href = a.getAttribute("href");
+                if (!href) continue;
+                try {
+                  const u = new URL(href, location.href);
+                  u.hash = "";
+                  if (u.origin !== originUrl) continue;
+                  if (seen.has(u.href)) continue;
+                  seen.add(u.href);
+                  out.push(u.href);
+                } catch {
+                  /* ignore */
+                }
+              }
+            }
+            return out;
+          }, originStr)
+          .catch(() => [] as string[]);
+        for (const n of navOnly) {
+          const norm = normalizePageUrl(n);
+          if (norm && isLikelyHtmlDocumentUrl(norm) && !shouldRejectAuditUrl(norm)) {
+            discoveredNavLinks.add(norm);
+          }
+        }
+      } catch (e) {
+        log({
+          phase: "crawl",
+          message: `In-page link discovery skipped for ${landed}: ${e instanceof Error ? e.message : String(e)}`,
+          at: new Date().toISOString(),
+        });
       }
     }
 
@@ -938,7 +1272,12 @@ async function runSiteCrawlScan(browser: Browser, opts: ScanOptions): Promise<Sc
       message: "Capturing accessibility tree sample, DOM preview, and merged network list (last page)…",
       at: new Date().toISOString(),
     });
-    const ev = await capturePageEvidence(page, maxDom);
+    const ev = await capturePageEvidence(page, maxDom, log).catch(() => ({
+      accessibilityTreePreview: undefined,
+      domSnapshotPreview: "",
+      snapshotsTruncated: false,
+      networkRows: [] as { url: string; resourceType: string; thirdParty: boolean }[],
+    }));
     accessibilityTreePreview = ev.accessibilityTreePreview;
     domSnapshotPreview = ev.domSnapshotPreview;
     snapshotsTruncated = ev.snapshotsTruncated;
@@ -957,6 +1296,61 @@ async function runSiteCrawlScan(browser: Browser, opts: ScanOptions): Promise<Sc
     at: completedAt,
     detail: { pagesScanned: finished.size, issueCount: allIssues.length },
   });
+
+  let unscannedHighValueLinks: string[] | undefined;
+  if (opts.deepAuditPacks === true && discoveredNavLinks.size > 0) {
+    const gaps = findCoverageGaps([...finished], [...discoveredNavLinks], {
+      seedUrl: seedNorm,
+      maxGaps: 15,
+      minScore: 150,
+      scoreFn: highValuePageScore,
+    });
+    // Also consider sitemap URLs not scanned
+    const sitemapGaps = findCoverageGaps([...finished], sm.pageUrls, {
+      seedUrl: seedNorm,
+      maxGaps: 10,
+      minScore: 180,
+      scoreFn: highValuePageScore,
+    });
+    const merged = new Map<string, (typeof gaps)[number]>();
+    for (const g of [...gaps, ...sitemapGaps]) {
+      if (!merged.has(g.url)) merged.set(g.url, g);
+    }
+    const list = [...merged.values()]
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 15);
+    unscannedHighValueLinks = list.map((g) => g.url);
+    if (list.length > 0) {
+      allIssues.push({
+        id: uuidv4(),
+        status: "needs_review",
+        source: "custom",
+        pageUrl: seedNorm,
+        wcagCriterion: "2.4.1",
+        level: "A",
+        impact: "minor",
+        reproductionSteps: [
+          `Review crawl coverage for ${seedNorm}.`,
+          "Open unscanned high-value same-origin links listed in the finding.",
+        ],
+        expectedBehavior: "High-value in-nav / sitemap pages are included in the audited set when page budget allows.",
+        actualBehavior: `INTERNAL_DEEP coverage gaps: ${list.length} high-value same-origin link(s) seen in nav/sitemap but not audited (page cap ${maxPages}). Samples: ${list
+          .slice(0, 5)
+          .map((g) => g.url)
+          .join(", ")}${list.length > 5 ? ` (+${list.length - 5} more)` : ""}.`,
+        recommendedFix: "Raise maxPages, ensure followInPageLinks, or run a follow-up scan targeting the listed URLs.",
+        autoFixAvailable: false,
+        humanReviewRequired: true,
+        customRuleId: "custom-coverage-gap-unscanned-links",
+      });
+      log({
+        phase: "crawl",
+        message: `Coverage gaps: ${list.length} high-value unscanned same-origin link(s).`,
+        at: new Date().toISOString(),
+        detail: { unscannedHighValueLinks },
+      });
+    }
+  }
 
   const dedupedIssues = dedupeCrossViewportIssues(allIssues);
   const criterionResults = mergeCriterionResults(initialCriterionResults(), dedupedIssues);
@@ -988,9 +1382,14 @@ async function runSiteCrawlScan(browser: Browser, opts: ScanOptions): Promise<Sc
       queueCap: maxQueue,
       followInPageLinks,
       crawlSamplePerDuplicatePattern: samplePerPattern,
+      ...(unscannedHighValueLinks?.length
+        ? { unscannedHighValueLinks }
+        : {}),
     },
     contrastFalsePositivesSuppressed:
       totalContrastSuppressed > 0 ? totalContrastSuppressed : undefined,
+    consentBannerFindingsExcluded:
+      totalConsentExcluded > 0 ? totalConsentExcluded : undefined,
   };
 }
 
@@ -1050,22 +1449,5 @@ function mergeCriterionResults(
   base: CriterionScanResult[],
   issues: ScanIssue[]
 ): CriterionScanResult[] {
-  const byId = new Map(base.map((c) => [c.criterionId, { ...c, issues: [] as ScanIssue[] }]));
-  for (const issue of issues) {
-    const row = byId.get(issue.wcagCriterion);
-    if (!row) continue;
-    row.issues.push(issue);
-  }
-  for (const row of byId.values()) {
-    const rule = WCAG22_RULES.find((r) => r.id === row.criterionId);
-    const hasFail = row.issues.some((i) => i.status === "fail");
-    const hasWarn = row.issues.some((i) => i.status === "warning");
-    const hasReview = row.issues.some((i) => i.status === "needs_review");
-    if (hasFail) row.status = "fail";
-    else if (hasWarn) row.status = "warning";
-    else if (hasReview) row.status = "needs_review";
-    else if (rule?.automationLevel === "automatic") row.status = "pass";
-    else row.status = "needs_review";
-  }
-  return [...byId.values()];
+  return mergeCriterionCoverage(base, issues);
 }

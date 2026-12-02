@@ -11,7 +11,7 @@ For Development Team and Super Admins working hosted sites in OpenA11y.
 
 1. Import sites via Plesk sync (**Hosted sites**) or create via a scan.
 2. Open **Monitoring** → enable weekly/daily schedule with a modest `maxPages` budget.
-3. After scans complete, open findings appear under **Remediation** (and open/new counts on Hosted sites).
+3. After scans complete, open **Findings** from Monitoring Attention or Hosted sites (open/new counts also show there). Findings is not a side-nav item.
 4. Assign yourself, set status to *Remediation in progress*, add notes.
 5. After the live site is fixed, click **Queue verification scan**.
 6. If the finding fingerprint is gone, status becomes *Resolved* (auto-verified). If it returns later, it re-opens.

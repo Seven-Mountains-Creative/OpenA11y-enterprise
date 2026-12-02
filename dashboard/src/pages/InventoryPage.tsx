@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext.js";
 import { apiGet, apiSend } from "../lib/api.js";
 import { useGsapReveal } from "../hooks/useGsapReveal.js";
+import { PageShell } from "../components/PageShell.js";
+import { ErrorAlert } from "../components/ErrorAlert.js";
+import { EmptyState } from "../components/EmptyState.js";
+import { LoadingBlock } from "../components/LoadingBlock.js";
+import { TableWrap } from "../components/TableWrap.js";
+import { Button, Checkbox, Input, PageTabs } from "../components/ui/index.js";
 
 interface InventoryItem {
   id: string;
@@ -38,6 +45,7 @@ export function InventoryPage() {
   useGsapReveal(rootRef, []);
 
   const [q, setQ] = useState("");
+  const [invTab, setInvTab] = useState("sites");
   const [items, setItems] = useState<InventoryItem[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -123,23 +131,38 @@ export function InventoryPage() {
   }
 
   if (!loading && !canRead) {
-    return <p className="muted">You do not have permission to view hosted inventory.</p>;
+    return (
+      <PageShell background="dotted-waves" title="Hosted sites">
+        <ErrorAlert title="Not authorized">You do not have permission to view hosted inventory.</ErrorAlert>
+      </PageShell>
+    );
   }
 
   const pages = Math.max(1, Math.ceil(total / pageSize));
 
   return (
-    <div ref={rootRef} className="page inventory-page">
-      <header className="page-header">
-        <h1>Hosted websites</h1>
-        <p className="lede">
-          Central inventory from read-only Plesk sync. Historical reports are kept when a domain is
-          archived.
-        </p>
-      </header>
+    <PageShell
+      background="dotted-waves"
+      title="Hosted sites"
+      description="Sites synced from hosting. Search, select rows, then queue scans or turn on monitoring from the toolbar."
+    >
+    <div ref={rootRef} className="inventory-page">
+      {err && <ErrorAlert>{err}</ErrorAlert>}
+      {msg && <p className="muted">{msg}</p>}
 
+      <PageTabs
+        aria-label="Hosted inventory sections"
+        value={invTab}
+        onValueChange={setInvTab}
+        tabs={[
+          {
+            id: "sites",
+            label: "Sites",
+            badge: total || undefined,
+            panel: (
+              <>
       <div className="toolbar" style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap", marginBottom: "1rem" }}>
-        <input
+        <Input
           type="search"
           placeholder="Search domain, title, subscription…"
           value={q}
@@ -149,39 +172,17 @@ export function InventoryPage() {
           }}
           aria-label="Search inventory"
         />
-        <button type="button" className="btn-ghost" onClick={() => void load()} disabled={busy}>
+        <Button type="button" variant="ghost" onClick={() => void load()} disabled={busy}>
           Refresh
-        </button>
+        </Button>
+        {canManage && selected.size > 0 ? (
+          <Button type="button" variant="primary" onClick={() => setInvTab("actions")}>
+            Bulk actions ({selected.size})
+          </Button>
+        ) : null}
       </div>
 
-      {canManage && (
-        <div className="toolbar" style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginBottom: "1rem" }}>
-          <button type="button" disabled={busy || !selected.size} onClick={() => void bulk("queue_scans")}>
-            Queue scans ({selected.size})
-          </button>
-          <button type="button" disabled={busy || !selected.size} onClick={() => void bulk("enable_monitoring")}>
-            Enable monitoring
-          </button>
-          <button type="button" disabled={busy || !selected.size} onClick={() => void bulk("disable_monitoring")}>
-            Disable monitoring
-          </button>
-          <button
-            type="button"
-            disabled={busy || !selected.size}
-            onClick={() => void bulk("set_frequency", { scanFrequency: "WEEKLY" })}
-          >
-            Frequency → weekly
-          </button>
-          <button type="button" disabled={busy || !selected.size} onClick={() => void bulk("export")}>
-            Export JSON
-          </button>
-        </div>
-      )}
-
-      {err && <p className="error">{err}</p>}
-      {msg && <p className="muted">{msg}</p>}
-
-      <div className="table-wrap" style={{ overflowX: "auto" }}>
+      <TableWrap>
         <table className="data-table" style={{ width: "100%", borderCollapse: "collapse" }}>
           <thead>
             <tr>
@@ -203,8 +204,7 @@ export function InventoryPage() {
               <tr key={row.id}>
                 {canManage && (
                   <td>
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={selected.has(row.id)}
                       onChange={() => toggle(row.id)}
                       aria-label={`Select ${row.domain}`}
@@ -234,9 +234,9 @@ export function InventoryPage() {
                 <td className="muted-sm">
                   {row.openFindingCount ?? 0} / {row.lastRegressionCount ?? 0}
                   <div>
-                    <a href={`/remediation?websiteId=${row.id}`}>Findings</a>
+                    <Link to={`/remediation?websiteId=${row.id}`}>Findings</Link>
                     {" · "}
-                    <a href="/monitoring">Monitor</a>
+                    <Link to="/monitoring">Monitor</Link>
                   </div>
                 </td>
                 <td>
@@ -251,28 +251,67 @@ export function InventoryPage() {
                 <td>{row.market?.name ?? "—"}</td>
               </tr>
             ))}
-            {!items.length && (
-              <tr>
-                <td colSpan={canManage ? 11 : 10} className="muted">
-                  No inventory yet. Super Admins can add a mock or live Plesk server and run sync.
-                </td>
-              </tr>
-            )}
           </tbody>
         </table>
-      </div>
+      </TableWrap>
+      {!items.length ? (
+        <EmptyState
+          title="No hosted sites yet"
+          description="Super Admins can add a Plesk server (mock or live) and run sync to fill this list."
+        />
+      ) : null}
 
       <div style={{ display: "flex", gap: "1rem", alignItems: "center", marginTop: "1rem" }}>
-        <button type="button" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
+        <Button type="button" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
           Previous
-        </button>
+        </Button>
         <span className="muted-sm">
           Page {page} / {pages} · {total} site(s)
         </span>
-        <button type="button" disabled={page >= pages} onClick={() => setPage((p) => p + 1)}>
+        <Button type="button" disabled={page >= pages} onClick={() => setPage((p) => p + 1)}>
           Next
-        </button>
+        </Button>
       </div>
+              </>
+            ),
+          },
+          {
+            id: "actions",
+            label: "Actions",
+            badge: canManage ? selected.size || undefined : undefined,
+            hidden: !canManage,
+            panel: (
+              <>
+                <p className="muted-sm">
+                  Select sites on the Sites tab, then run bulk operations here. Selection: {selected.size} site(s).
+                </p>
+                <div className="toolbar" style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginTop: "0.75rem" }}>
+                  <Button type="button" variant="primary" disabled={busy || !selected.size} onClick={() => void bulk("queue_scans")}>
+                    Queue scans ({selected.size})
+                  </Button>
+                  <Button type="button" disabled={busy || !selected.size} onClick={() => void bulk("enable_monitoring")}>
+                    Enable monitoring
+                  </Button>
+                  <Button type="button" disabled={busy || !selected.size} onClick={() => void bulk("disable_monitoring")}>
+                    Disable monitoring
+                  </Button>
+                  <Button
+                    type="button"
+                    disabled={busy || !selected.size}
+                    onClick={() => void bulk("set_frequency", { scanFrequency: "WEEKLY" })}
+                  >
+                    Frequency → weekly
+                  </Button>
+                  <Button type="button" disabled={busy || !selected.size} onClick={() => void bulk("export")}>
+                    Export JSON
+                  </Button>
+                </div>
+              </>
+            ),
+          },
+        ]}
+      />
     </div>
+    </PageShell>
   );
 }

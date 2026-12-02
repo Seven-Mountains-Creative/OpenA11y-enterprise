@@ -6,7 +6,9 @@ import {
   ScanJobStatus,
 } from "@global-wcag/database";
 import {
+  canCancelScanJob,
   frequencyIntervalMinutes,
+  IN_FLIGHT_SCAN_STATUSES,
   nextRunWithOffset,
   SCAN_FREQUENCIES,
   type ScanFrequencyId,
@@ -15,8 +17,9 @@ import { z } from "zod";
 import type { ApiConfig } from "../config.js";
 import { writeAudit } from "../lib/audit.js";
 import { assertSafeTargetUrl, checkDomainRateLimit, clampMaxPages } from "../lib/scan-guards.js";
+import { consolidateDuplicateWebsites } from "../lib/website-resolve.js";
 import { requirePermission } from "../middleware/auth.js";
-import { enqueueScanJob } from "../queue/scan-queue.js";
+import { enqueueScanJob, removeQueuedScanJob } from "../queue/scan-queue.js";
 
 const freqSchema = z.enum([
   "MANUAL",
@@ -42,7 +45,7 @@ const upsertMonitorSchema = z.object({
 export function monitoringRoutes(cfg: ApiConfig): Router {
   const router = Router();
 
-  /** Portfolio signals — real DB aggregates for admins/devs. */
+  /** Portfolio signals — real DB aggregates for admins/devs. Read-only (no domain merges). */
   router.get("/portfolio", requirePermission("monitoring:read", cfg), async (_req, res) => {
     const [
       monitoredSites,
@@ -112,6 +115,22 @@ export function monitoringRoutes(cfg: ApiConfig): Router {
       },
     });
 
+    const inFlightByWebsite = new Map<string, { id: string; status: ScanJobStatus }>();
+    if (topAttention.length) {
+      const inFlightJobs = await prisma.scanJob.findMany({
+        where: {
+          websiteId: { in: topAttention.map((s) => s.id) },
+          status: { in: [...IN_FLIGHT_SCAN_STATUSES] as ScanJobStatus[] },
+        },
+        select: { id: true, status: true, websiteId: true, createdAt: true },
+        orderBy: { createdAt: "desc" },
+      });
+      for (const job of inFlightJobs) {
+        if (!job.websiteId || inFlightByWebsite.has(job.websiteId)) continue;
+        inFlightByWebsite.set(job.websiteId, { id: job.id, status: job.status });
+      }
+    }
+
     res.json({
       summary: {
         monitoredSites,
@@ -122,12 +141,38 @@ export function monitoringRoutes(cfg: ApiConfig): Router {
         recentRegressions,
         methodologyDriftComparisons30d: methodologyDriftComparisons,
       },
-      topAttention,
+      topAttention: topAttention.map((s) => ({
+        ...s,
+        inFlightScan: inFlightByWebsite.get(s.id) ?? null,
+      })),
       disclaimer:
         "Portfolio signals are operational heuristics for developers — not legal conformance scores.",
       frequencies: SCAN_FREQUENCIES,
     });
   });
+
+  /**
+   * Merge duplicate www/apex Website rows. Mutating — manage-only + CSRF-covered POST.
+   * Do not invoke from GET /portfolio (read roles / CSRF-safe GET must not archive sites).
+   */
+  router.post(
+    "/consolidate-domains",
+    requirePermission("monitoring:manage", cfg),
+    async (req, res) => {
+      const result = await consolidateDuplicateWebsites();
+      await writeAudit({
+        action: "monitoring.consolidate_domains",
+        req,
+        targetType: "website",
+        meta: {
+          groupsChecked: result.groupsChecked,
+          duplicatesMerged: result.duplicatesMerged,
+          survivors: result.survivors,
+        },
+      });
+      res.json(result);
+    }
+  );
 
   router.get("/websites/:websiteId", requirePermission("monitoring:read", cfg), async (req, res) => {
     const site = await prisma.website.findUnique({
@@ -135,13 +180,26 @@ export function monitoringRoutes(cfg: ApiConfig): Router {
       include: {
         monitoringConfig: true,
         comparisons: { orderBy: { createdAt: "desc" }, take: 10 },
+        scanJobs: {
+          orderBy: { createdAt: "desc" },
+          take: 25,
+          select: {
+            id: true,
+            status: true,
+            targetUrl: true,
+            createdAt: true,
+            completedAt: true,
+            progressMessage: true,
+            report: { select: { score: true, issueCount: true } },
+          },
+        },
       },
     });
     if (!site) {
       res.status(404).json({ error: "Website not found" });
       return;
     }
-    res.json({ website: site });
+    res.json({ website: site, scanHistory: site.scanJobs });
   });
 
   router.put(
@@ -243,6 +301,7 @@ export function monitoringRoutes(cfg: ApiConfig): Router {
         res.status(404).json({ error: "Website not found" });
         return;
       }
+
       const validated = await assertSafeTargetUrl(site.baseUrl);
       if (!validated.ok) {
         res.status(400).json({ error: validated.error });
@@ -255,22 +314,49 @@ export function monitoringRoutes(cfg: ApiConfig): Router {
         cfg,
         site.monitoringConfig?.maxPages ?? Math.min(cfg.bulkScanMaxBatch, 15)
       );
-      const job = await prisma.scanJob.create({
-        data: {
-          status: ScanJobStatus.QUEUED,
-          targetUrl: validated.url,
-          websiteId: site.id,
-          requestedById: req.user?.id === "dev-open-auth" ? null : req.user?.id ?? null,
-          configJson: {
-            url: validated.url,
-            crawlSite: site.monitoringConfig?.crawlSite ?? true,
-            maxPages,
-            source: "monitoring-run-now",
+
+      // Serialize create against concurrent run-now / scheduler races for this website.
+      const created = await prisma.$transaction(async (tx) => {
+        const inFlight = await tx.scanJob.findFirst({
+          where: {
+            websiteId: site.id,
+            status: { in: [...IN_FLIGHT_SCAN_STATUSES] as ScanJobStatus[] },
           },
-          progressMessage: "Queued (manual monitoring run)",
-          progressPhase: "init",
-        },
+          select: { id: true, status: true },
+          orderBy: { createdAt: "desc" },
+        });
+        if (inFlight) {
+          return { kind: "conflict" as const, inFlight };
+        }
+        const job = await tx.scanJob.create({
+          data: {
+            status: ScanJobStatus.QUEUED,
+            targetUrl: validated.url,
+            websiteId: site.id,
+            requestedById: req.user?.id === "dev-open-auth" ? null : req.user?.id ?? null,
+            configJson: {
+              url: validated.url,
+              crawlSite: site.monitoringConfig?.crawlSite ?? true,
+              maxPages,
+              source: "monitoring-run-now",
+            },
+            progressMessage: "Queued (manual monitoring run)",
+            progressPhase: "init",
+          },
+        });
+        return { kind: "created" as const, job };
       });
+
+      if (created.kind === "conflict") {
+        res.status(409).json({
+          error: "A scan is already queued or running for this domain",
+          jobId: created.inFlight.id,
+          status: created.inFlight.status,
+        });
+        return;
+      }
+
+      const job = created.job;
       try {
         const bullJobId = await enqueueScanJob(cfg, job.id);
         await prisma.scanJob.update({ where: { id: job.id }, data: { bullJobId } });
@@ -290,6 +376,78 @@ export function monitoringRoutes(cfg: ApiConfig): Router {
         });
         res.status(503).json({ error: "Queue unavailable", detail: message });
       }
+    }
+  );
+
+  /**
+   * Cancel a QUEUED scan for a website. ACTIVE jobs cannot be cancelled here —
+   * the worker may already be running the crawl.
+   */
+  router.post(
+    "/websites/:websiteId/scan-jobs/:jobId/cancel",
+    requirePermission("monitoring:manage", cfg),
+    async (req, res) => {
+      const job = await prisma.scanJob.findFirst({
+        where: {
+          id: req.params.jobId,
+          websiteId: req.params.websiteId,
+        },
+        select: { id: true, status: true, bullJobId: true, websiteId: true },
+      });
+      if (!job) {
+        res.status(404).json({ error: "Scan job not found for this website" });
+        return;
+      }
+      if (!canCancelScanJob(job.status)) {
+        res.status(409).json({
+          error:
+            job.status === ScanJobStatus.ACTIVE
+              ? "Active scans cannot be cancelled from Monitoring"
+              : `Cannot cancel a scan in status ${job.status}`,
+          jobId: job.id,
+          status: job.status,
+        });
+        return;
+      }
+
+      // Conditional update: if the worker flipped QUEUED → ACTIVE, do not cancel.
+      const cancelled = await prisma.scanJob.updateMany({
+        where: { id: job.id, status: ScanJobStatus.QUEUED },
+        data: {
+          status: ScanJobStatus.CANCELLED,
+          completedAt: new Date(),
+          progressPhase: "cancelled",
+          progressMessage: "Cancelled from Monitoring",
+        },
+      });
+      if (cancelled.count === 0) {
+        const fresh = await prisma.scanJob.findUnique({
+          where: { id: job.id },
+          select: { id: true, status: true },
+        });
+        res.status(409).json({
+          error:
+            fresh?.status === ScanJobStatus.ACTIVE
+              ? "Active scans cannot be cancelled from Monitoring"
+              : `Cannot cancel a scan in status ${fresh?.status ?? "unknown"}`,
+          jobId: job.id,
+          status: fresh?.status,
+        });
+        return;
+      }
+
+      const queueJobId = job.bullJobId ?? job.id;
+      await removeQueuedScanJob(cfg, queueJobId);
+
+      await writeAudit({
+        action: "monitoring.cancel",
+        req,
+        targetType: "scanJob",
+        targetId: job.id,
+        meta: { websiteId: job.websiteId },
+      });
+
+      res.json({ jobId: job.id, status: ScanJobStatus.CANCELLED });
     }
   );
 

@@ -100,12 +100,14 @@ async function processScanJob(job: Job<ScanQueuePayload>): Promise<void> {
     throw new Error(validated.error);
   }
 
-  const browser = await chromium.launch({
-    headless: true,
-    args: ["--no-sandbox", "--disable-dev-shm-usage"],
-  });
-
+  /** Launch must sit inside try/catch — otherwise Playwright install failures leave ScanJob ACTIVE forever. */
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | null = null;
   try {
+    browser = await chromium.launch({
+      headless: true,
+      args: ["--no-sandbox", "--disable-dev-shm-usage"],
+    });
+
     const report = await runScan(
       browser,
       runScanOptionsFromBody(validated.url, config, {
@@ -146,7 +148,7 @@ async function processScanJob(job: Job<ScanQueuePayload>): Promise<void> {
     });
     throw e;
   } finally {
-    await browser.close().catch(() => {});
+    await browser?.close().catch(() => {});
   }
 }
 

@@ -2,6 +2,10 @@ import { FormEvent, useEffect, useRef, useState } from "react";
 import { useAuth } from "../context/AuthContext.js";
 import { apiGet, apiSend } from "../lib/api.js";
 import { useGsapReveal } from "../hooks/useGsapReveal.js";
+import { PageShell } from "../components/PageShell.js";
+import { ErrorAlert } from "../components/ErrorAlert.js";
+import { StaggerList } from "../components/motion/StaggerList.js";
+import { Button, Checkbox, Field, Input, PageTabs, Select } from "../components/ui/index.js";
 
 interface MarketRow {
   id: string;
@@ -33,6 +37,7 @@ export function MarketsAdminPage() {
   const [selectedMarkets, setSelectedMarkets] = useState<string[]>([]);
   const [err, setErr] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  const [marketsTab, setMarketsTab] = useState("markets");
 
   async function load() {
     const [m, u] = await Promise.all([
@@ -85,74 +90,107 @@ export function MarketsAdminPage() {
   }
 
   if (!loading && !allowed) {
-    return <p className="muted">Super Admin permission required for market / team assignment.</p>;
+    return (
+      <PageShell background="grain-mass" title="Markets & team">
+        <p className="muted">Super Admin permission required for market / team assignment.</p>
+      </PageShell>
+    );
   }
 
   return (
-    <div ref={rootRef} className="page">
-      <header className="page-header">
-        <h1>Markets & team</h1>
-        <p className="lede">Assign markets to users for sales ACL scoping.</p>
-      </header>
-
-      <form onSubmit={(e) => void createMarket(e)} style={{ display: "grid", gap: "0.5rem", maxWidth: "24rem" }}>
-        <h2>New market</h2>
-        <input placeholder="Name" value={name} onChange={(e) => setName(e.target.value)} required />
-        <input placeholder="Code (optional)" value={code} onChange={(e) => setCode(e.target.value)} />
-        <button type="submit">Create market</button>
-      </form>
-
-      <section style={{ marginTop: "2rem" }}>
-        <h2>Existing markets</h2>
-        <ul>
-          {markets.map((m) => (
-            <li key={m.id}>
-              <strong>{m.name}</strong>
-              {m.code ? ` (${m.code})` : ""} — {m.members.length} member(s), {m._count.prospects}{" "}
-              prospect(s)
-            </li>
-          ))}
-          {!markets.length && <li className="muted">No markets yet.</li>}
-        </ul>
-      </section>
-
-      <form onSubmit={(e) => void assign(e)} style={{ marginTop: "2rem", display: "grid", gap: "0.75rem", maxWidth: "28rem" }}>
-        <h2>Assign markets to user</h2>
-        <label>
-          User
-          <select value={selectedUser} onChange={(e) => setSelectedUser(e.target.value)} required>
-            <option value="">Select…</option>
-            {users.map((u) => (
-              <option key={u.id} value={u.id}>
-                {u.email} ({u.role})
-              </option>
-            ))}
-          </select>
-        </label>
-        <fieldset>
-          <legend>Markets</legend>
-          {markets.map((m) => (
-            <label key={m.id} style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
-              <input
-                type="checkbox"
-                checked={selectedMarkets.includes(m.id)}
-                onChange={(e) => {
-                  setSelectedMarkets((prev) =>
-                    e.target.checked ? [...prev, m.id] : prev.filter((id) => id !== m.id)
-                  );
-                }}
-              />
-              {m.name}
-            </label>
-          ))}
-        </fieldset>
-        <button type="submit" disabled={!selectedUser}>
-          Save assignment
-        </button>
-      </form>
-
-      {err && <p className="error">{err}</p>}
+    <PageShell
+      background="grain-mass"
+      title="Markets & team"
+      description="Create markets and assign them to people so sales access stays scoped correctly."
+    >
+    <div ref={rootRef}>
+      {err && <ErrorAlert>{err}</ErrorAlert>}
       {msg && <p className="muted">{msg}</p>}
+
+      <PageTabs
+        aria-label="Markets and team sections"
+        value={marketsTab}
+        onValueChange={setMarketsTab}
+        tabs={[
+          {
+            id: "markets",
+            label: "Markets",
+            badge: markets.length || undefined,
+            panel: (
+              <>
+                <form onSubmit={(e) => void createMarket(e)} className="stack" style={{ maxWidth: "24rem" }}>
+                  <h2 className="section-panel__title">New market</h2>
+                  <Field label="Name" htmlFor="market-name">
+                    <Input id="market-name" placeholder="Name" value={name} onChange={(e) => setName(e.target.value)} required />
+                  </Field>
+                  <Field label="Code (optional)" htmlFor="market-code">
+                    <Input id="market-code" placeholder="Code" value={code} onChange={(e) => setCode(e.target.value)} />
+                  </Field>
+                  <Button type="submit" variant="primary">
+                    Create market
+                  </Button>
+                </form>
+                <section style={{ marginTop: "1.5rem" }}>
+                  <h2 className="section-panel__title">Existing markets</h2>
+                  <ul>
+                    {markets.map((m) => (
+                      <li key={m.id}>
+                        <strong>{m.name}</strong>
+                        {m.code ? ` (${m.code})` : ""} — {m.members.length} member(s), {m._count.prospects}{" "}
+                        prospect(s)
+                      </li>
+                    ))}
+                    {!markets.length && <li className="muted">No markets yet.</li>}
+                  </ul>
+                </section>
+              </>
+            ),
+          },
+          {
+            id: "assign",
+            label: "Assign",
+            panel: (
+              <form onSubmit={(e) => void assign(e)} className="stack" style={{ maxWidth: "28rem" }}>
+                <h2 className="section-panel__title">Assign markets to user</h2>
+                <Field label="User" htmlFor="market-user">
+                  <Select
+                    id="market-user"
+                    value={selectedUser}
+                    onChange={(e) => setSelectedUser(e.target.value)}
+                    required
+                  >
+                    <option value="">Select…</option>
+                    {users.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.email} ({u.role})
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <fieldset>
+                  <legend>Markets</legend>
+                  {markets.map((m) => (
+                    <Checkbox
+                      key={m.id}
+                      checked={selectedMarkets.includes(m.id)}
+                      onChange={(e) => {
+                        setSelectedMarkets((prev) =>
+                          e.target.checked ? [...prev, m.id] : prev.filter((id) => id !== m.id)
+                        );
+                      }}
+                      label={m.name}
+                    />
+                  ))}
+                </fieldset>
+                <Button type="submit" variant="primary" disabled={!selectedUser}>
+                  Save assignment
+                </Button>
+              </form>
+            ),
+          },
+        ]}
+      />
     </div>
+    </PageShell>
   );
 }

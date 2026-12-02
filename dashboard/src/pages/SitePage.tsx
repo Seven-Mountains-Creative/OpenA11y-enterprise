@@ -6,6 +6,8 @@ import { complianceScore, developerPdfSummary, downloadJson } from "../lib/expor
 import { runRemoteScanStream } from "../lib/scanner.js";
 import { useScanStatus } from "../context/ScanStatusContext.js";
 import { streamLineToLogEntry } from "../components/ScanActivityLog.js";
+import { PageShell } from "../components/PageShell.js";
+import { Button } from "../components/ui/index.js";
 
 const STORAGE_KEY = "wcag-crawler:lastReport";
 
@@ -27,14 +29,15 @@ export function SitePage() {
   }, []);
 
   return (
+    <PageShell
+      background="mesh-glow"
+      title={`Site · ${siteId}`}
+      description="Demo: re-run a streamed scan against example.com and persist the last report in this browser."
+    >
     <div>
-      <h1>Site · {siteId}</h1>
       <div className="card">
-        <p>
-          Demo: re-run a streamed scan against example.com and persist the last report in this browser.
-        </p>
-        <button
-          className="primary"
+        <Button
+          variant="primary"
           disabled={busy}
           onClick={async () => {
             setBusy(true);
@@ -55,7 +58,7 @@ export function SitePage() {
           }}
         >
           {busy ? "Scanning…" : "Refresh sample scan"}
-        </button>
+        </Button>
       </div>
       {report && (
         <>
@@ -63,12 +66,12 @@ export function SitePage() {
             <h3>Summary</h3>
             <p>Score: {complianceScore(report)}</p>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              <button type="button" onClick={() => downloadJson(`site-export.json`, report)}>
+              <Button type="button" onClick={() => downloadJson(`site-export.json`, report)}>
                 Developer JSON
-              </button>
-              <button type="button" onClick={() => developerPdfSummary(report)}>
+              </Button>
+              <Button type="button" onClick={() => developerPdfSummary(report)}>
                 Developer PDF
-              </button>
+              </Button>
             </div>
           </div>
           <div className="card">
@@ -77,5 +80,6 @@ export function SitePage() {
         </>
       )}
     </div>
+    </PageShell>
   );
 }

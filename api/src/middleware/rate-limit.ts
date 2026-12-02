@@ -13,6 +13,11 @@ export interface RateLimitOptions {
   /** Window length in ms */
   windowMs: number;
   keyFn?: (req: Request) => string;
+  /**
+   * HTTP methods that consume the bucket. Defaults to all methods.
+   * Use `["POST"]` for scan-submit limits so GET progress polling / SSE never 429.
+   */
+  methods?: string[];
 }
 
 const stores = new Map<string, Map<string, Bucket>>();
@@ -39,8 +44,16 @@ export function createRateLimiter(opts: RateLimitOptions) {
   const keyFn =
     opts.keyFn ??
     ((req: Request) => `${req.ip ?? "unknown"}:${req.user?.id ?? "anon"}`);
+  const methodAllow =
+    opts.methods && opts.methods.length > 0
+      ? new Set(opts.methods.map((m) => m.toUpperCase()))
+      : null;
 
   return function rateLimit(req: Request, res: Response, next: NextFunction) {
+    if (methodAllow && !methodAllow.has(req.method.toUpperCase())) {
+      next();
+      return;
+    }
     const key = keyFn(req);
     const buckets = storeFor(opts.name);
     const now = Date.now();

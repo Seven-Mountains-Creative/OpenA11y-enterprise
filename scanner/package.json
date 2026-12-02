@@ -27,14 +27,22 @@
     "sync-plugins": "node scripts/sync-plugin-registry.mjs",
     "dev": "npm run build && npx concurrently -k \"tsc -p tsconfig.json --watch --preserveWatchOutput\" \"node --watch dist/server.js\"",
     "start": "node dist/server.js",
-    "test": "npm run build && node --test dist/ssrf.test.js"
+    "test": "npm run build && node --test dist/ssrf.test.js dist/consent-banner.test.js dist/navigation-settle.test.js dist/url-discovery.test.js dist/sr-preview.test.js dist/checks/deep-audit-helpers.test.js dist/checks/detector-utils.test.js dist/checks/wave-detectors.test.js dist/checks/wcag21-gap-helpers.test.js"
   },
   "dependencies": {
     "@axe-core/playwright": "^4.10.2",
     "@global-wcag/shared": "*",
+    "@siteimprove/alfa-playwright": "^0.79.0",
+    "@siteimprove/alfa-test-utils": "^0.79.0",
+    "accessibility-checker": "^4.0.35",
+    "chrome-launcher": "^1.2.3",
     "cors": "^2.8.5",
     "express": "^4.21.2",
-    "playwright": "^1.49.1",
+    "html_codesniffer": "^2.5.1",
+    "lighthouse": "^13.6.0",
+    "pdf-ua-inspector": "^1.0.0",
+    "playwright": "^1.59.1",
+    "puppeteer-core": "^25.19.0",
     "uuid": "^11.0.3"
   },
   "devDependencies": {

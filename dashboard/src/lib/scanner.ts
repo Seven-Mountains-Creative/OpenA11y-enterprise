@@ -20,9 +20,14 @@ function headers(extra?: Record<string, string>): HeadersInit {
 
 let cachedCsrf: string | null = null;
 
+/** Drop cached CSRF (e.g. after 403) so the next mutation re-fetches. */
+export function clearCsrfToken(): void {
+  cachedCsrf = null;
+}
+
 /** Fetch CSRF token for cookie-session mutating requests (double-submit). */
-export async function ensureCsrfToken(): Promise<string | null> {
-  if (cachedCsrf) return cachedCsrf;
+export async function ensureCsrfToken(force = false): Promise<string | null> {
+  if (cachedCsrf && !force) return cachedCsrf;
   try {
     const res = await fetch(`${apiRoot()}/api/v1/auth/csrf`, { credentials: "include" });
     if (!res.ok) return null;
@@ -291,6 +296,8 @@ async function waitViaPolling(
 ): Promise<ScanReport> {
   const root = apiRoot();
   let delay = 1000;
+  let lastProgressKey = "";
+  let lastHeartbeatAt = 0;
   for (;;) {
     if (signal?.aborted) throw new Error("Aborted");
     const res = await fetch(`${root}/api/v1/scans/${jobId}`, {
@@ -309,14 +316,26 @@ async function waitViaPolling(
       progress?: Record<string, unknown>;
       errorMessage?: string;
     };
-    onLine({
-      type: "progress",
-      phase: job.progressPhase ?? "init",
-      message: job.progressMessage ?? job.status,
-      at: new Date().toISOString(),
-      detail: job.progress,
-    });
-    onLine({ type: "heartbeat", at: new Date().toISOString() });
+    const phase = (job.progressPhase as ScanPhase) ?? "init";
+    const message = job.progressMessage ?? job.status;
+    const progressKey = `${job.status}|${phase}|${message}`;
+    if (progressKey !== lastProgressKey) {
+      lastProgressKey = progressKey;
+      onLine({
+        type: "progress",
+        phase,
+        message,
+        at: new Date().toISOString(),
+        detail: job.progress,
+      });
+    } else {
+      /** Sparse heartbeat only while message is unchanged — avoids activity-log spam. */
+      const now = Date.now();
+      if (now - lastHeartbeatAt >= 15_000) {
+        lastHeartbeatAt = now;
+        onLine({ type: "heartbeat", at: new Date().toISOString() });
+      }
+    }
 
     if (job.status === "COMPLETED") {
       return fetchJobReport(jobId, signal);

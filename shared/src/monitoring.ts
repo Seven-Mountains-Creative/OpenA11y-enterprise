@@ -1,5 +1,25 @@
 /** Monitoring + remediation enums mirrored by Prisma. */
 
+/** In-flight ScanJob statuses — block another run-now for the same website. */
+export const IN_FLIGHT_SCAN_STATUSES = ["QUEUED", "ACTIVE"] as const;
+export type InFlightScanStatus = (typeof IN_FLIGHT_SCAN_STATUSES)[number];
+
+export function isInFlightScanStatus(status: string): status is InFlightScanStatus {
+  return (IN_FLIGHT_SCAN_STATUSES as readonly string[]).includes(status);
+}
+
+/**
+ * Only QUEUED jobs may be cancelled from Monitoring.
+ * ACTIVE jobs are already picked up by a worker; marking CANCELLED mid-run is not supported here.
+ */
+export function canCancelScanJob(status: string): boolean {
+  return status === "QUEUED";
+}
+
+export function inFlightScanLabel(status: InFlightScanStatus): string {
+  return status === "ACTIVE" ? "Scanning…" : "Queued";
+}
+
 export const SCAN_FREQUENCIES = [
   "MANUAL",
   "DAILY",

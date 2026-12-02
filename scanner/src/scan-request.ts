@@ -30,6 +30,13 @@ export function runScanOptionsFromBody(
   return {
     url,
     captureScreenshots: b.captureScreenshots === true,
+    maxScreenshotIssues:
+      typeof b.maxScreenshotIssues === "number" &&
+      Number.isFinite(b.maxScreenshotIssues) &&
+      b.maxScreenshotIssues >= 1 &&
+      b.maxScreenshotIssues <= 200
+        ? Math.floor(b.maxScreenshotIssues)
+        : undefined,
     navigationWaitUntil: parseWaitUntil(b.navigationWaitUntil),
     navigationTimeoutMs: navMs !== undefined && navMs >= 5000 && navMs <= 180_000 ? navMs : undefined,
     reloadTimeoutMs: reloadMs !== undefined && reloadMs >= 5000 && reloadMs <= 180_000 ? reloadMs : undefined,
@@ -50,7 +57,30 @@ export function runScanOptionsFromBody(
       b.crawlSamplePerDuplicatePattern <= 20
         ? Math.floor(b.crawlSamplePerDuplicatePattern)
         : undefined,
+    maxSitemapDocuments:
+      typeof b.maxSitemapDocuments === "number" &&
+      Number.isFinite(b.maxSitemapDocuments) &&
+      b.maxSitemapDocuments >= 1 &&
+      b.maxSitemapDocuments <= 200
+        ? Math.floor(b.maxSitemapDocuments)
+        : undefined,
+    preferHighValuePages: b.preferHighValuePages === false ? false : undefined,
+    settleQuietMs:
+      typeof b.settleQuietMs === "number" &&
+      Number.isFinite(b.settleQuietMs) &&
+      b.settleQuietMs >= 100 &&
+      b.settleQuietMs <= 5_000
+        ? Math.floor(b.settleQuietMs)
+        : undefined,
+    settleMaxMs:
+      typeof b.settleMaxMs === "number" &&
+      Number.isFinite(b.settleMaxMs) &&
+      b.settleMaxMs >= 500 &&
+      b.settleMaxMs <= 60_000
+        ? Math.floor(b.settleMaxMs)
+        : undefined,
     axeIncludeBestPractice: b.axeIncludeBestPractice === true ? true : undefined,
+    deepAuditPacks: b.deepAuditPacks === true ? true : undefined,
     includeWcagPrincipleChecklists: b.includeWcagPrincipleChecklists === false ? false : undefined,
     includeWcag22NewStubs: b.includeWcag22NewStubs === false ? false : undefined,
     wcagConformanceScope:

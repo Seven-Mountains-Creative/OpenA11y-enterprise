@@ -1,14 +1,17 @@
 import { Router } from "express";
 import { prisma, ScanJobStatus, type Prisma } from "@global-wcag/database";
-import { createReportStorageFromEnv } from "@global-wcag/reporting";
+import { ensureStoredPdf, type ReportKind } from "@global-wcag/reporting";
+import type { ScanReport } from "@global-wcag/shared";
 import { validateScanTargetUrl } from "@global-wcag/scanner";
 import { can } from "../auth/permissions.js";
 import type { ApiConfig } from "../config.js";
 import { requirePermission } from "../middleware/auth.js";
 import { writeAudit } from "../lib/audit.js";
 import { checkDomainRateLimit, clampMaxPages } from "../lib/scan-guards.js";
+import { findOrCreateWebsiteForUrl } from "../lib/website-resolve.js";
 import { enqueueScanJob } from "../queue/scan-queue.js";
 import { z } from "zod";
+import { loadStoredSrPreview } from "./sr-preview.js";
 
 const createScanSchema = z.object({
   url: z.string().min(1),
@@ -30,12 +33,21 @@ const createScanSchema = z.object({
 
 function canReadJob(
   user: Express.Request["user"],
-  job: { requestedById: string | null }
+  job: { requestedById: string | null; prospect?: { ownerId: string | null } | null }
 ): boolean {
   if (!user) return false;
   if (user.id === "dev-open-auth") return true;
   if (can(user.role, "scan:read_all")) return true;
-  return job.requestedById === user.id && can(user.role, "scan:read");
+  if (job.requestedById === user.id && can(user.role, "scan:read")) return true;
+  /** Sales PDF/report: owning the linked prospect is enough (same job as sales portal). */
+  if (
+    job.prospect?.ownerId === user.id &&
+    can(user.role, "sales:opportunity") &&
+    can(user.role, "report:read")
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function listWhere(user: NonNullable<Express.Request["user"]>): Prisma.ScanJobWhereInput {
@@ -66,13 +78,11 @@ export function scanRoutes(cfg: ApiConfig): Router {
 
     let websiteId = parsed.data.websiteId;
     if (!websiteId) {
-      const site = await prisma.website.create({
-        data: {
-          baseUrl: validated.url,
-          name: parsed.data.websiteName ?? new URL(validated.url).hostname,
-        },
+      // Reuse canonical domain Website so rescans do not spawn duplicate monitoring rows.
+      const { website } = await findOrCreateWebsiteForUrl(validated.url, {
+        name: parsed.data.websiteName ?? undefined,
       });
-      websiteId = site.id;
+      websiteId = website.id;
     } else {
       const existing = await prisma.website.findUnique({ where: { id: websiteId } });
       if (!existing) {
@@ -218,7 +228,10 @@ export function scanRoutes(cfg: ApiConfig): Router {
   router.get("/:jobId/report", requirePermission("report:read", cfg), async (req, res) => {
     const job = await prisma.scanJob.findUnique({
       where: { id: req.params.jobId },
-      include: { report: true },
+      include: {
+        report: true,
+        prospect: { select: { ownerId: true } },
+      },
     });
     if (!job || !canReadJob(req.user, job) || !job.report) {
       res.status(404).json({ error: "Report not found" });
@@ -227,14 +240,27 @@ export function scanRoutes(cfg: ApiConfig): Router {
     res.json(job.report.reportJson);
   });
 
+  /** Screen reader preview from stored accessibilityTreePreview evidence. */
+  router.get("/:jobId/sr-preview", requirePermission("report:read", cfg), async (req, res) => {
+    const loaded = await loadStoredSrPreview(req.params.jobId, req.user);
+    if (!loaded.preview) {
+      res.status(loaded.status ?? 404).json({ error: loaded.error ?? "Not found" });
+      return;
+    }
+    res.json(loaded.preview);
+  });
+
   async function sendStoredPdf(
     req: import("express").Request,
     res: import("express").Response,
-    kind: "executive" | "technical"
+    kind: ReportKind
   ) {
     const job = await prisma.scanJob.findUnique({
       where: { id: req.params.jobId },
-      include: { report: true },
+      include: {
+        report: true,
+        prospect: { select: { ownerId: true } },
+      },
     });
     if (!job || !canReadJob(req.user, job) || !job.report) {
       res.status(404).json({ error: "Report not found" });
@@ -244,20 +270,27 @@ export function scanRoutes(cfg: ApiConfig): Router {
       res.status(403).json({ error: "Missing permission: report:read" });
       return;
     }
-    const key = kind === "executive" ? job.report.executivePdfKey : job.report.technicalPdfKey;
-    if (!key) {
+    const storedKey =
+      kind === "executive" ? job.report.executivePdfKey : job.report.technicalPdfKey;
+    if (!storedKey && !job.report.reportJson) {
       res.status(404).json({ error: `${kind} PDF not ready yet` });
       return;
     }
     try {
-      const storage = createReportStorageFromEnv();
-      const buf = await storage.get(key);
+      const report = job.report.reportJson as unknown as ScanReport;
+      const { buffer: buf, regenerated } = await ensureStoredPdf({
+        scanJobId: job.id,
+        kind,
+        report,
+        /** Always rebuild so executive/technical template updates reach downloads. */
+        force: true,
+      });
       await writeAudit({
         action: "scan.report_download",
         req,
         targetType: "scanJob",
         targetId: job.id,
-        meta: { kind },
+        meta: { kind, regenerated },
       });
       res.setHeader("Content-Type", "application/pdf");
       res.setHeader(

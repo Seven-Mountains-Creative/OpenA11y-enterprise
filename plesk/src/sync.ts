@@ -6,6 +6,7 @@ import {
   ScanFrequency,
   type Prisma,
 } from "@global-wcag/database";
+import { canonicalizeDomain } from "@global-wcag/shared";
 import { createPleskClient } from "./factory.js";
 import { decryptSecret, requireEncryptionKey } from "./crypto.js";
 import type { HostingStatus, PleskCredentials, PleskDomainRecord } from "./types.js";
@@ -33,8 +34,11 @@ function mapHosting(status: HostingStatus): PleskHostingStatus {
 }
 
 function toBaseUrl(domain: string): string {
-  const host = domain.replace(/^https?:\/\//i, "").replace(/\/$/, "");
-  return `https://${host}`;
+  return canonicalizeDomain(domain)?.origin ?? `https://${domain.replace(/^https?:\/\//i, "").replace(/\/$/, "")}`;
+}
+
+function toDomainKey(domain: string): string {
+  return canonicalizeDomain(domain)?.domainKey ?? domain.toLowerCase().replace(/^www\./, "");
 }
 
 function consolidateAliases(domains: PleskDomainRecord[]): PleskDomainRecord[] {
@@ -135,10 +139,17 @@ export async function runPleskServerSync(opts: {
       seenExternalIds.add(d.externalId);
       if (d.hostingStatus === "SUSPENDED") suspendedCount += 1;
 
+      const domainKey = toDomainKey(d.name);
+      const primaryKey = toDomainKey(d.primaryDomain ?? d.name);
+
       const existing = await prisma.website.findFirst({
         where: {
           pleskServerId: server.id,
-          OR: [{ pleskExternalId: d.externalId }, { domainName: d.name.toLowerCase() }],
+          OR: [
+            { pleskExternalId: d.externalId },
+            { domainName: domainKey },
+            { domainName: d.name.toLowerCase() },
+          ],
         },
       });
 
@@ -146,8 +157,8 @@ export async function runPleskServerSync(opts: {
         name: d.name,
         title: existing?.title ?? d.name,
         baseUrl: toBaseUrl(d.primaryDomain ?? d.name),
-        domainName: d.name.toLowerCase(),
-        primaryDomain: (d.primaryDomain ?? d.name).toLowerCase(),
+        domainName: domainKey,
+        primaryDomain: primaryKey,
         isAlias: d.isAlias,
         aliasOf: d.aliasOf?.toLowerCase() ?? null,
         subscriptionId: d.subscriptionId ?? null,
@@ -171,10 +182,10 @@ export async function runPleskServerSync(opts: {
             name: d.name,
             title: d.name,
             baseUrl: toBaseUrl(d.primaryDomain ?? d.name),
-            domainName: d.name.toLowerCase(),
-            primaryDomain: (d.primaryDomain ?? d.name).toLowerCase(),
+            domainName: domainKey,
+            primaryDomain: primaryKey,
             isAlias: d.isAlias,
-            aliasOf: d.aliasOf?.toLowerCase() ?? null,
+            aliasOf: d.aliasOf ? toDomainKey(d.aliasOf) : null,
             subscriptionId: d.subscriptionId ?? null,
             subscriptionName: d.subscriptionName ?? null,
             hostingStatus: mapHosting(d.hostingStatus),

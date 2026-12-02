@@ -1,3 +1,4 @@
+import { resolveSmtpFrom } from "@global-wcag/shared";
 import nodemailer from "nodemailer";
 import type { Transporter } from "nodemailer";
 import { sanitizePlainText } from "./sanitize.js";
@@ -74,7 +75,7 @@ export function createEmailAdapterFromEnv(): EmailAdapter {
   if (!host) {
     return new ConsoleEmailAdapter();
   }
-  const from = process.env.SMTP_FROM?.trim() || "opena11y@localhost";
+  const from = resolveSmtpFrom();
   return new SmtpEmailAdapter(from, {
     host,
     port: Number(process.env.SMTP_PORT ?? 587),

@@ -27,7 +27,7 @@ servers CRUD-ish, test, sync, inventory, bulk (SSRF on queue_scans)
 
 ## Monitoring `/api/v1/monitoring`
 
-portfolio, website config, comparisons, run-now
+portfolio (incl. `inFlightScan` on attention rows), website config, comparisons, run-now (409 if already in-flight), cancel queued scan-job
 
 ## Remediation `/api/v1/remediation`
 

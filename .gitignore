@@ -50,7 +50,10 @@ screenshots/
 # Private report storage (local adapter)
 .data/
 
-# Local report storage
-.data/
+# Local scan evidence / QA scratch (never commit)
+storage/
+tmp-bg-qa/
+tmp-*/
+
 .env
 

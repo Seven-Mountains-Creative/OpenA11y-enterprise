@@ -37,9 +37,9 @@ export function BackgroundBeams({ active }: { active: boolean }) {
     >
       <defs>
         <linearGradient id="beam-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="rgba(56,189,248,0)" />
-          <stop offset="45%" stopColor="rgba(56,189,248,0.55)" />
-          <stop offset="100%" stopColor="rgba(99,102,241,0)" />
+          <stop offset="0%" stopColor="rgba(98,64,142,0)" />
+          <stop offset="45%" stopColor="rgba(98,64,142,0.55)" />
+          <stop offset="100%" stopColor="rgba(20,86,41,0)" />
         </linearGradient>
       </defs>
       <path

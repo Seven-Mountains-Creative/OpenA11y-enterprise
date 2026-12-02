@@ -2,6 +2,10 @@ import { FormEvent, useEffect, useRef, useState } from "react";
 import { useAuth } from "../context/AuthContext.js";
 import { apiGet, apiSend } from "../lib/api.js";
 import { useGsapReveal } from "../hooks/useGsapReveal.js";
+import { PageShell } from "../components/PageShell.js";
+import { ErrorAlert } from "../components/ErrorAlert.js";
+import { StaggerList } from "../components/motion/StaggerList.js";
+import { Button, Checkbox, Field, Input, PageTabs } from "../components/ui/index.js";
 
 interface PleskServerRow {
   id: string;
@@ -37,6 +41,7 @@ export function PleskServersPage() {
   const [apiEndpoint, setApiEndpoint] = useState("https://mock.plesk.local:8443");
   const [useMock, setUseMock] = useState(true);
   const [apiKey, setApiKey] = useState("");
+  const [pleskTab, setPleskTab] = useState("servers");
 
   async function load() {
     const data = await apiGet<{ servers: PleskServerRow[] }>("/api/v1/plesk/servers");
@@ -107,82 +112,111 @@ export function PleskServersPage() {
   }
 
   if (!loading && !allowed) {
-    return <p className="muted">Super Admin permission required to manage Plesk servers.</p>;
+    return (
+      <PageShell background="orbit-rings" title="Servers">
+        <p className="muted">Super Admin permission required to manage Plesk servers.</p>
+      </PageShell>
+    );
   }
 
   return (
-    <div ref={rootRef} className="page">
-      <header className="page-header">
-        <h1>Plesk servers</h1>
-        <p className="lede">
-          Read-only multi-server configuration. Credentials stay encrypted server-side and never
-          reach the browser or crawl workers.
-        </p>
-      </header>
-
-      <form onSubmit={(e) => void onCreate(e)} className="card-form" style={{ maxWidth: "36rem", marginBottom: "2rem" }}>
-        <h2>Add server</h2>
-        <label>
-          Display name
-          <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} required />
-        </label>
-        <label>
-          Hostname
-          <input value={hostname} onChange={(e) => setHostname(e.target.value)} required />
-        </label>
-        <label>
-          API endpoint
-          <input value={apiEndpoint} onChange={(e) => setApiEndpoint(e.target.value)} required />
-        </label>
-        <label style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
-          <input type="checkbox" checked={useMock} onChange={(e) => setUseMock(e.target.checked)} />
-          Use MOCK adapter (dev/test — not production)
-        </label>
-        {!useMock && (
-          <label>
-            API key (stored encrypted; never shown again)
-            <input
-              type="password"
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              autoComplete="off"
-              required
-            />
-          </label>
-        )}
-        <button type="submit" disabled={busy}>
-          Save server
-        </button>
-      </form>
-
-      {err && <p className="error">{err}</p>}
+    <PageShell
+      background="orbit-rings"
+      title="Servers"
+      description="Connect hosting servers so hosted sites can sync into inventory. Credentials stay encrypted on the server and never reach the browser."
+    >
+    <div ref={rootRef}>
+      {err && <ErrorAlert>{err}</ErrorAlert>}
       {msg && <p className="muted">{msg}</p>}
 
-      <ul style={{ listStyle: "none", padding: 0, display: "grid", gap: "1rem" }}>
-        {servers.map((s) => (
-          <li key={s.id} style={{ borderTop: "1px solid var(--border, #333)", paddingTop: "1rem" }}>
-            <strong>{s.displayName}</strong>
-            <div className="muted-sm">
-              {s.hostname} · {s.apiEndpoint}
-              <br />
-              Status: {s.connectionLabel}
-              {s.apiVersionHint ? ` · ${s.apiVersionHint}` : ""}
-              <br />
-              {s.lastHealthMessage}
-              {s.lastSyncAt ? ` · Last sync ${new Date(s.lastSyncAt).toLocaleString()}` : ""}
-            </div>
-            <div style={{ display: "flex", gap: "0.5rem", marginTop: "0.5rem" }}>
-              <button type="button" disabled={busy} onClick={() => void test(s.id)}>
-                Test connection
-              </button>
-              <button type="button" disabled={busy} onClick={() => void sync(s.id)}>
-                Sync inventory
-              </button>
-            </div>
-          </li>
-        ))}
-        {!servers.length && <li className="muted">No servers configured yet.</li>}
-      </ul>
+      <PageTabs
+        aria-label="Plesk server sections"
+        value={pleskTab}
+        onValueChange={setPleskTab}
+        tabs={[
+          {
+            id: "servers",
+            label: "Servers",
+            badge: servers.length || undefined,
+            panel: (
+              <ul className="admin-entity-list">
+                {servers.map((s) => (
+                  <li key={s.id} className="admin-entity-list__item">
+                    <strong>{s.displayName}</strong>
+                    <div className="muted-sm admin-entity-list__meta">
+                      {s.hostname} · {s.apiEndpoint}
+                      <br />
+                      Status: {s.connectionLabel}
+                      {s.apiVersionHint ? ` · ${s.apiVersionHint}` : ""}
+                      <br />
+                      {s.lastHealthMessage}
+                      {s.lastSyncAt ? ` · Last sync ${new Date(s.lastSyncAt).toLocaleString()}` : ""}
+                    </div>
+                    <div className="admin-entity-list__actions">
+                      <Button type="button" disabled={busy} onClick={() => void test(s.id)}>
+                        Test connection
+                      </Button>
+                      <Button type="button" disabled={busy} onClick={() => void sync(s.id)}>
+                        Sync inventory
+                      </Button>
+                    </div>
+                  </li>
+                ))}
+                {!servers.length && <li className="muted">No servers configured yet.</li>}
+              </ul>
+            ),
+          },
+          {
+            id: "add",
+            label: "Add server",
+            panel: (
+              <form onSubmit={(e) => void onCreate(e)} className="stack" style={{ maxWidth: "36rem" }}>
+                <h2 className="section-panel__title">Add server</h2>
+                <Field label="Display name" htmlFor="plesk-display-name">
+                  <Input
+                    id="plesk-display-name"
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    required
+                  />
+                </Field>
+                <Field label="Hostname" htmlFor="plesk-hostname">
+                  <Input id="plesk-hostname" value={hostname} onChange={(e) => setHostname(e.target.value)} required />
+                </Field>
+                <Field label="API endpoint" htmlFor="plesk-endpoint">
+                  <Input
+                    id="plesk-endpoint"
+                    value={apiEndpoint}
+                    onChange={(e) => setApiEndpoint(e.target.value)}
+                    required
+                  />
+                </Field>
+                <Checkbox
+                  checked={useMock}
+                  onChange={(e) => setUseMock(e.target.checked)}
+                  label="Use MOCK adapter (dev/test — not production)"
+                />
+                {!useMock ? (
+                  <Field label="API key (stored encrypted; never shown again)" htmlFor="plesk-api-key">
+                    <Input
+                      id="plesk-api-key"
+                      type="password"
+                      value={apiKey}
+                      onChange={(e) => setApiKey(e.target.value)}
+                      autoComplete="off"
+                      required
+                    />
+                  </Field>
+                ) : null}
+                <Button type="submit" variant="primary" disabled={busy}>
+                  Save server
+                </Button>
+              </form>
+            ),
+          },
+        ]}
+      />
     </div>
+    </PageShell>
   );
 }

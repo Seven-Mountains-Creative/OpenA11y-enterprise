@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@global-wcag/shared": "*",
+    "@gsap/react": "^2.1.2",
     "clsx": "^2.1.1",
     "framer-motion": "^12.40.0",
     "gsap": "^3.15.0",

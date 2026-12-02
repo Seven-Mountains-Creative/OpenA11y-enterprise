@@ -33,7 +33,7 @@ npm run dev:enterprise
 - **Dashboard:** http://localhost:5173
 - **API:** http://localhost:8787
 
-Details: [docs/setup.md](docs/setup.md) · [docs/development.md](docs/development.md) · [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
+Details: [docs/setup.md](docs/setup.md) · [docs/development.md](docs/development.md) · [docs/internal-deep-audit.md](docs/internal-deep-audit.md) · [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
 
 ## What it does
 

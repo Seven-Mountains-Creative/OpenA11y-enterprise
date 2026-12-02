@@ -15,7 +15,8 @@
     "test": "npm run build && node --test dist/**/*.test.js"
   },
   "dependencies": {
-    "@global-wcag/database": "*"
+    "@global-wcag/database": "*",
+    "@global-wcag/shared": "*"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

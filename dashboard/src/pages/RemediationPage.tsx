@@ -1,9 +1,15 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { FINDING_STATUS_LABELS, type FindingWorkflowStatusId } from "@global-wcag/shared";
 import { useAuth } from "../context/AuthContext.js";
 import { apiGet, apiSend } from "../lib/api.js";
+import { canAccessInventory, canAccessMonitoring } from "../lib/nav-access.js";
 import { useGsapReveal } from "../hooks/useGsapReveal.js";
+import { PageShell } from "../components/PageShell.js";
+import { ErrorAlert } from "../components/ErrorAlert.js";
+import { StaggerList } from "../components/motion/StaggerList.js";
+import { EmptyState } from "../components/EmptyState.js";
+import { Button, Field, PageTabs, Select, Textarea } from "../components/ui/index.js";
 
 interface FindingRow {
   id: string;
@@ -28,13 +34,20 @@ interface FindingDetail extends FindingRow {
 }
 
 export function RemediationPage() {
-  const { can, loading, providers } = useAuth();
+  const { can, loading, providers, user } = useAuth();
   const [params] = useSearchParams();
   const rootRef = useRef<HTMLDivElement>(null);
   useGsapReveal(rootRef, []);
 
   const canRead = can("remediation:read") || providers?.allowDevOpenAuth;
   const canManage = can("remediation:manage") || providers?.allowDevOpenAuth;
+  const navAccess = {
+    can,
+    allowDevOpenAuth: providers?.allowDevOpenAuth,
+    hasRealUser: Boolean(user) && user?.id !== "dev-open-auth",
+  };
+  const backToMonitoring = canAccessMonitoring(navAccess);
+  const backToInventory = canAccessInventory(navAccess);
 
   const [findings, setFindings] = useState<FindingRow[]>([]);
   const [selected, setSelected] = useState<FindingDetail | null>(null);
@@ -45,6 +58,7 @@ export function RemediationPage() {
   const [patchStatus, setPatchStatus] = useState<FindingWorkflowStatusId>("IN_REVIEW");
   const [reason, setReason] = useState("");
   const [notes, setNotes] = useState("");
+  const [remTab, setRemTab] = useState("findings");
 
   const websiteId = params.get("websiteId") ?? undefined;
 
@@ -62,6 +76,7 @@ export function RemediationPage() {
     setPatchStatus(data.finding.status);
     setReason(data.finding.documentedReason ?? "");
     setNotes(data.finding.remediationNotes ?? "");
+    setRemTab("detail");
   }
 
   useEffect(() => {
@@ -112,130 +127,181 @@ export function RemediationPage() {
     }
   }
 
+  const findingsEyebrow =
+    backToMonitoring || backToInventory ? (
+      <>
+        {backToMonitoring ? <Link to="/monitoring">← Back to Monitoring</Link> : null}
+        {backToMonitoring && backToInventory ? " · " : null}
+        {backToInventory ? (
+          <Link to="/inventory">{backToMonitoring ? "Hosted sites" : "← Back to Hosted sites"}</Link>
+        ) : null}
+      </>
+    ) : undefined;
+
   if (!loading && !canRead) {
-    return <p className="muted">Remediation read permission required.</p>;
+    return (
+      <PageShell background="waves" title="Findings" eyebrow={findingsEyebrow}>
+        <p className="muted">Findings read permission required.</p>
+      </PageShell>
+    );
   }
 
   return (
-    <div ref={rootRef} className="page">
-      <header className="page-header">
-        <h1>Development remediation</h1>
-        <p className="lede">
-          Track findings across scans. Exceptions and false positives require a documented reason.
-          The platform never modifies client websites automatically.
-        </p>
-      </header>
-
-      <div style={{ display: "flex", gap: "0.75rem", marginBottom: "1rem", flexWrap: "wrap" }}>
-        <label>
-          Status filter
-          <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-            <option value="">All active-ish</option>
-            {Object.entries(FINDING_STATUS_LABELS).map(([id, label]) => (
-              <option key={id} value={id}>{label}</option>
-            ))}
-          </select>
-        </label>
-        {websiteId && <span className="muted-sm">Filtered to website {websiteId}</span>}
-      </div>
-
-      <div style={{ display: "grid", gridTemplateColumns: "minmax(16rem,1fr) minmax(18rem,1.2fr)", gap: "1.5rem" }}>
-        <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
-          {findings.map((f) => (
-            <li key={f.id} style={{ borderBottom: "1px solid var(--border,#333)", padding: "0.6rem 0" }}>
-              <button type="button" className="btn-ghost" onClick={() => void openFinding(f.id)}>
-                <strong>{f.summary ?? f.ruleId}</strong>
-              </button>
-              <div className="muted-sm">
-                {f.website.domainName ?? f.website.baseUrl} · {FINDING_STATUS_LABELS[f.status]} ·{" "}
-                {f.impact}
-              </div>
-            </li>
-          ))}
-          {!findings.length && <li className="muted">No findings yet — run a scan on a monitored site.</li>}
-        </ul>
-
-        <div>
-          {!selected && <p className="muted">Select a finding.</p>}
-          {selected && (
-            <>
-              <h2>{selected.summary}</h2>
-              <p className="muted-sm">
-                {selected.pageUrl}
-                <br />
-                Fingerprint: {selected.fingerprint}
-              </p>
-
-              {canManage && (
-                <form onSubmit={(e) => void savePatch(e)} style={{ display: "grid", gap: "0.5rem" }}>
-                  <label>
-                    Status
-                    <select
-                      value={patchStatus}
-                      onChange={(e) => setPatchStatus(e.target.value as FindingWorkflowStatusId)}
-                    >
-                      {Object.entries(FINDING_STATUS_LABELS).map(([id, label]) => (
-                        <option key={id} value={id}>{label}</option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    Documented reason (required for exception / false positive)
-                    <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={3} />
-                  </label>
-                  <label>
-                    Remediation notes
-                    <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={3} />
-                  </label>
-                  <button type="submit">Save</button>
-                  <button type="button" onClick={() => void verifyScan()}>
-                    Queue verification scan
-                  </button>
-                </form>
-              )}
-
-              <h3>Status history</h3>
-              <ul className="muted-sm">
-                {selected.history.map((h) => (
-                  <li key={h.id}>
-                    {h.fromStatus ?? "—"} → {h.toStatus} · {new Date(h.createdAt).toLocaleString()}
-                    {h.reason ? ` — ${h.reason}` : ""}
-                  </li>
-                ))}
-              </ul>
-
-              <h3>Comments</h3>
-              <ul>
-                {selected.comments.map((c) => (
-                  <li key={c.id}>
-                    <span className="muted-sm">{c.author?.email ?? "system"} · {new Date(c.createdAt).toLocaleString()}</span>
-                    <div>{c.body}</div>
-                  </li>
-                ))}
-              </ul>
-              {canManage && (
-                <form onSubmit={(e) => void addComment(e)}>
-                  <textarea value={comment} onChange={(e) => setComment(e.target.value)} rows={2} required />
-                  <button type="submit">Add comment</button>
-                </form>
-              )}
-
-              <h3>Scan occurrences</h3>
-              <ul className="muted-sm">
-                {selected.occurrences.map((o) => (
-                  <li key={o.id}>
-                    {o.present ? "Present" : "Absent"} on {o.scanJobId} ·{" "}
-                    {new Date(o.createdAt).toLocaleString()}
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-        </div>
-      </div>
-
-      {err && <p className="error">{err}</p>}
+    <PageShell
+      background="waves"
+      title="Findings"
+      eyebrow={findingsEyebrow}
+      description="Track open issues across scans, update remediation status, and queue verification. OpenA11y never changes client websites for you."
+    >
+    <div ref={rootRef}>
+      {err && <ErrorAlert>{err}</ErrorAlert>}
       {msg && <p className="muted">{msg}</p>}
+
+      <PageTabs
+        aria-label="Findings sections"
+        value={remTab}
+        onValueChange={setRemTab}
+        tabs={[
+          {
+            id: "findings",
+            label: "Findings",
+            badge: findings.length || undefined,
+            panel: (
+              <>
+                <div style={{ display: "flex", gap: "0.75rem", marginBottom: "1rem", flexWrap: "wrap" }}>
+                  <Field label="Status filter" htmlFor="rem-status-filter">
+                    <Select
+                      id="rem-status-filter"
+                      value={statusFilter}
+                      onChange={(e) => setStatusFilter(e.target.value)}
+                    >
+                      <option value="">All active-ish</option>
+                      {Object.entries(FINDING_STATUS_LABELS).map(([id, label]) => (
+                        <option key={id} value={id}>
+                          {label}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                  {websiteId ? <span className="muted-sm">Filtered to website {websiteId}</span> : null}
+                </div>
+                <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
+                  {findings.map((f) => (
+                    <li key={f.id} style={{ borderBottom: "1px solid var(--border-subtle)", padding: "0.6rem 0" }}>
+                      <Button type="button" variant="ghost" onClick={() => void openFinding(f.id)}>
+                        <strong>{f.summary ?? f.ruleId}</strong>
+                      </Button>
+                      <div className="muted-sm">
+                        {f.website.domainName ?? f.website.baseUrl} · {FINDING_STATUS_LABELS[f.status]} · {f.impact}
+                      </div>
+                    </li>
+                  ))}
+                  {!findings.length ? (
+                    <li>
+                      <EmptyState
+                        title="No findings yet"
+                        description="Run a scan on a monitored site to populate remediation."
+                      />
+                    </li>
+                  ) : null}
+                </ul>
+              </>
+            ),
+          },
+          {
+            id: "detail",
+            label: "Detail",
+            badge: selected ? "Open" : undefined,
+            panel: !selected ? (
+              <EmptyState title="Select a finding" description="Open a row from the Findings tab." />
+            ) : (
+              <>
+                <h2 className="section-panel__title">{selected.summary}</h2>
+                <p className="muted-sm">
+                  {selected.pageUrl}
+                  <br />
+                  Fingerprint: {selected.fingerprint}
+                </p>
+
+                {canManage ? (
+                  <form onSubmit={(e) => void savePatch(e)} className="stack" style={{ marginTop: "0.75rem" }}>
+                    <Field label="Status" htmlFor="rem-patch-status">
+                      <Select
+                        id="rem-patch-status"
+                        value={patchStatus}
+                        onChange={(e) => setPatchStatus(e.target.value as FindingWorkflowStatusId)}
+                      >
+                        {Object.entries(FINDING_STATUS_LABELS).map(([id, label]) => (
+                          <option key={id} value={id}>
+                            {label}
+                          </option>
+                        ))}
+                      </Select>
+                    </Field>
+                    <Field label="Documented reason (required for exception / false positive)" htmlFor="rem-reason">
+                      <Textarea id="rem-reason" value={reason} onChange={(e) => setReason(e.target.value)} rows={3} />
+                    </Field>
+                    <Field label="Remediation notes" htmlFor="rem-notes">
+                      <Textarea id="rem-notes" value={notes} onChange={(e) => setNotes(e.target.value)} rows={3} />
+                    </Field>
+                    <div className="row">
+                      <Button type="submit" variant="primary">
+                        Save
+                      </Button>
+                      <Button type="button" onClick={() => void verifyScan()}>
+                        Queue verification scan
+                      </Button>
+                    </div>
+                  </form>
+                ) : null}
+
+                <h3 className="section-panel__title" style={{ marginTop: "1.25rem" }}>
+                  Status history
+                </h3>
+                <ul className="muted-sm">
+                  {selected.history.map((h) => (
+                    <li key={h.id}>
+                      {h.fromStatus ?? "—"} → {h.toStatus} · {new Date(h.createdAt).toLocaleString()}
+                      {h.reason ? ` — ${h.reason}` : ""}
+                    </li>
+                  ))}
+                </ul>
+
+                <h3 className="section-panel__title">Comments</h3>
+                <ul>
+                  {selected.comments.map((c) => (
+                    <li key={c.id}>
+                      <span className="muted-sm">
+                        {c.author?.email ?? "system"} · {new Date(c.createdAt).toLocaleString()}
+                      </span>
+                      <div>{c.body}</div>
+                    </li>
+                  ))}
+                </ul>
+                {canManage ? (
+                  <form onSubmit={(e) => void addComment(e)} className="stack">
+                    <Textarea value={comment} onChange={(e) => setComment(e.target.value)} rows={2} required />
+                    <Button type="submit" variant="primary">
+                      Add comment
+                    </Button>
+                  </form>
+                ) : null}
+
+                <h3 className="section-panel__title">Scan occurrences</h3>
+                <ul className="muted-sm">
+                  {selected.occurrences.map((o) => (
+                    <li key={o.id}>
+                      {o.present ? "Present" : "Absent"} on {o.scanJobId} ·{" "}
+                      {new Date(o.createdAt).toLocaleString()}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ),
+          },
+        ]}
+      />
     </div>
+    </PageShell>
   );
 }

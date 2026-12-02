@@ -12,6 +12,10 @@ export default defineConfig({
       "@global-wcag/shared": path.resolve(rootDir, "../shared/src/index.ts"),
     },
   },
+  build: {
+    // Keep production bundles free of public source maps (AI_GOODIES / hardening).
+    sourcemap: false,
+  },
   server: {
     /** Dashboard UI — not the API (8787). */
     port: 5173,

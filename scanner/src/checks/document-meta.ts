@@ -70,9 +70,9 @@ export async function runDocumentMetaChecks(page: Page): Promise<CustomFinding[]
       if (/user-scalable\s*=\s*no/.test(c) || /maximum-scale\s*=\s*1/.test(c)) {
         out.push({
           ruleId: "custom-viewport-zoom-restricted",
-          wcag: "1.3.4",
+          wcag: "1.4.4",
           description:
-            "Viewport meta may restrict zoom or scaling (`user-scalable=no` / `maximum-scale=1`) — review against 1.3.4 Orientation / zoom expectations.",
+            "Viewport meta may restrict zoom or scaling (`user-scalable=no` / `maximum-scale=1`) — review against 1.4.4 Resize Text (and related mobile zoom expectations).",
           severity: "moderate",
           selector: "meta[name='viewport']",
           html: viewport.outerHTML.slice(0, 200),

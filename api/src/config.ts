@@ -67,7 +67,11 @@ export function loadApiConfig(): ApiConfig {
     corsOrigin: process.env.CORS_ORIGIN?.trim() || undefined,
     cookieName: process.env.SESSION_COOKIE_NAME ?? "oa_session",
     cookieSecure: isProd || process.env.COOKIE_SECURE === "1",
-    sessionTtlDays: Number(process.env.SESSION_TTL_DAYS ?? 14),
+    /** Persistent login window (days). Clamped 1–90; default 30 for internal sales/ops use. */
+    sessionTtlDays: Math.min(
+      90,
+      Math.max(1, Number(process.env.SESSION_TTL_DAYS ?? 30) || 30)
+    ),
     allowDevOpenAuth,
     scanQueueName: process.env.SCAN_QUEUE_NAME ?? "accessibility-scans",
     pleskSyncQueueName: process.env.PLESK_SYNC_QUEUE_NAME ?? "plesk-sync",
@@ -75,7 +79,8 @@ export function loadApiConfig(): ApiConfig {
     rateLimitLogin: Math.max(1, Number(process.env.RATE_LIMIT_LOGIN_PER_15M ?? 30)),
     rateLimitScan: Math.max(1, Number(process.env.RATE_LIMIT_SCAN_PER_HOUR ?? 60)),
     rateLimitDomainPerHour: Math.max(1, Number(process.env.RATE_LIMIT_DOMAIN_PER_HOUR ?? 20)),
-    maxPagesHardCap: Math.max(1, Number(process.env.SCAN_MAX_PAGES_HARD_CAP ?? 100)),
+    /** City-scale INTERNAL_DEEP; QUICK stays 5 via preset. Override with SCAN_MAX_PAGES_HARD_CAP. */
+    maxPagesHardCap: Math.max(1, Number(process.env.SCAN_MAX_PAGES_HARD_CAP ?? 500)),
     scanRetentionDays: Math.max(1, Number(process.env.SCAN_RETENTION_DAYS ?? 365)),
   };
 }

@@ -10,8 +10,14 @@ declare global {
     interface Request {
       user?: SessionUser;
       sessionToken?: string;
+      /** Set when DB session expiry was extended — middleware should refresh cookie Max-Age. */
+      sessionCookieShouldRefresh?: boolean;
     }
   }
+}
+
+function ttlMs(cfg: ApiConfig): number {
+  return cfg.sessionTtlDays * 24 * 60 * 60 * 1000;
 }
 
 export async function createSession(
@@ -21,7 +27,7 @@ export async function createSession(
 ): Promise<string> {
   const token = randomToken(32);
   const tokenHash = sha256Hex(token);
-  const expiresAt = new Date(Date.now() + cfg.sessionTtlDays * 24 * 60 * 60 * 1000);
+  const expiresAt = new Date(Date.now() + ttlMs(cfg));
   await prisma.session.create({
     data: {
       userId,
@@ -35,12 +41,15 @@ export async function createSession(
 }
 
 export function setSessionCookie(res: Response, token: string, cfg: ApiConfig): void {
+  const maxAge = ttlMs(cfg);
   res.cookie(cfg.cookieName, token, {
     httpOnly: true,
     secure: cfg.cookieSecure,
-    sameSite: cfg.isProd ? "lax" : "lax",
+    sameSite: "lax",
     path: "/",
-    maxAge: cfg.sessionTtlDays * 24 * 60 * 60 * 1000,
+    maxAge,
+    /** Explicit Expires helps some browsers treat the cookie as persistent (not session-only). */
+    expires: new Date(Date.now() + maxAge),
   });
 }
 
@@ -53,25 +62,48 @@ export function clearSessionCookie(res: Response, cfg: ApiConfig): void {
   });
 }
 
-export async function loadUserFromSessionToken(token: string | undefined): Promise<SessionUser | null> {
-  if (!token) return null;
+/**
+ * Resolve user from opaque session token.
+ * Sliding renewal: when less than half the configured TTL remains, extend DB expiry
+ * and signal the caller to re-issue the cookie Max-Age.
+ */
+export async function loadUserFromSessionToken(
+  token: string | undefined,
+  cfg?: ApiConfig
+): Promise<{ user: SessionUser | null; shouldRefreshCookie: boolean }> {
+  if (!token) return { user: null, shouldRefreshCookie: false };
   const tokenHash = sha256Hex(token);
   const session = await prisma.session.findUnique({
     where: { tokenHash },
     include: { user: true },
   });
-  if (!session) return null;
+  if (!session) return { user: null, shouldRefreshCookie: false };
   if (session.expiresAt.getTime() < Date.now()) {
     await prisma.session.delete({ where: { id: session.id } }).catch(() => {});
-    return null;
+    return { user: null, shouldRefreshCookie: false };
   }
-  if (!session.user.isActive) return null;
+  if (!session.user.isActive) return { user: null, shouldRefreshCookie: false };
+
+  let shouldRefreshCookie = false;
+  if (cfg) {
+    const remaining = session.expiresAt.getTime() - Date.now();
+    const half = ttlMs(cfg) / 2;
+    if (remaining < half) {
+      const expiresAt = new Date(Date.now() + ttlMs(cfg));
+      await prisma.session.update({ where: { id: session.id }, data: { expiresAt } }).catch(() => {});
+      shouldRefreshCookie = true;
+    }
+  }
+
   return {
-    id: session.user.id,
-    email: session.user.email,
-    name: session.user.name,
-    role: session.user.role,
-    isActive: session.user.isActive,
+    user: {
+      id: session.user.id,
+      email: session.user.email,
+      name: session.user.name,
+      role: session.user.role,
+      isActive: session.user.isActive,
+    },
+    shouldRefreshCookie,
   };
 }
 

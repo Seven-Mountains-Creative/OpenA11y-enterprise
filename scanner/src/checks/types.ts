@@ -12,6 +12,8 @@ export interface CustomFinding {
   /** When `manual_template`, scan-runner maps to that source and default `needs_review`. */
   scanSource?: "custom" | "manual_template";
   issueStatus?: "warning" | "needs_review" | "fail";
+  /** Cross-origin / vendor embed — reported honestly, not silently skipped. */
+  thirdParty?: boolean;
 }
 
 /**
